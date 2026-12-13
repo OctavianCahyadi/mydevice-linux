@@ -1,3 +1,4 @@
+use crate::i18n::{is_en, tr};
 use crate::models::{
     AppBandwidthEntry, FileSecurityReport, FirewallRuleItem, LanDevice, NetworkConnection,
     NetworkDiagnostics, PrivacyAccessEntry, ScheduledTaskItem, SecurityAuditReport,
@@ -45,6 +46,25 @@ try {{
     Write-Output "DEFENDER|ERR"
 }}
 try {{
+    $avs = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction Stop)
+    $active3p = @()
+    foreach ($av in $avs) {{
+        $n = [string]$av.displayName
+        $st = [uint32]$av.productState
+        $enabled = (($st -band 0x1000) -ne 0)
+        if ($enabled -and $n -and $n -notmatch 'Windows Defender|Microsoft Defender') {{
+            $active3p += $n
+        }}
+    }}
+    if ($active3p.Count -gt 0) {{
+        Write-Output ("AV3P|OK|" + ($active3p -join ", "))
+    }} else {{
+        Write-Output "AV3P|NONE"
+    }}
+}} catch {{
+    Write-Output "AV3P|ERR"
+}}
+try {{
     $profiles = Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object {{ $_.Name + "=" + $_.Enabled }}
     Write-Output ("FIREWALL|OK|" + ($profiles -join ";"))
 }} catch {{
@@ -56,10 +76,11 @@ if ({check_bl}) {{
         Write-Output ("BITLOCKER|OK|" + $v.ProtectionStatus + "|" + $v.VolumeStatus + "|" + $v.EncryptionPercentage)
     }} catch {{
         $res = manage-bde -status C: 2>&1 | Out-String
-        if ($res -match "Protection On|Fully Encrypted") {{
+        if ($res -match "Protection On") {{
             Write-Output "BITLOCKER|OK|On|FullyEncrypted|100"
-        }} elseif ($res -match "Protection Off|Fully Decrypted") {{
-            Write-Output "BITLOCKER|OK|Off|FullyDecrypted|0"
+        }} elseif ($res -match "Protection Off") {{
+            $vol = if ($res -match "Fully Encrypted") {{ "EncryptedSuspended" }} else {{ "FullyDecrypted" }}
+            Write-Output ("BITLOCKER|OK|Off|" + $vol + "|0")
         }} else {{
             Write-Output "BITLOCKER|NEED_ADMIN"
         }}
@@ -90,6 +111,7 @@ try {{
 
     let batch_out = run_hidden_powershell(&batch_script).unwrap_or_default();
     let mut defender_line = String::new();
+    let mut av3p_line = String::new();
     let mut firewall_line = String::new();
     let mut bitlocker_line = String::new();
     let mut wu_line = String::new();
@@ -98,6 +120,8 @@ try {{
     for line in batch_out.lines().map(|l| l.trim()) {
         if let Some(rest) = line.strip_prefix("DEFENDER|") {
             defender_line = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("AV3P|") {
+            av3p_line = rest.to_string();
         } else if let Some(rest) = line.strip_prefix("FIREWALL|") {
             firewall_line = rest.to_string();
         } else if let Some(rest) = line.strip_prefix("BITLOCKER|") {
@@ -109,7 +133,14 @@ try {{
         }
     }
 
-    // 1. Windows Defender
+    let third_party_av = av3p_line
+        .strip_prefix("OK|")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let en = is_en();
+    let mut unknown_critical_count = 0u32;
+    // 1. Windows Defender / Third-Party Antivirus
     if defender_line.starts_with("OK|") {
         let parts: Vec<&str> = defender_line.split('|').collect();
         let av_on = parts.get(1).copied().unwrap_or("False").eq_ignore_ascii_case("True");
@@ -122,8 +153,16 @@ try {{
                 id: "defender".into(),
                 title: "Windows Defender Antivirus".into(),
                 status: "ok".into(),
-                summary: "Proteksi real-time aktif & definisi terbaru".into(),
-                detail: format!("Engine v{}, usia definisi virus: {} hari.", ver, sig_age),
+                summary: tr(
+                    "Proteksi real-time aktif & definisi terbaru",
+                    "Real-time protection active & definitions up to date",
+                )
+                .into(),
+                detail: if en {
+                    format!("Engine v{}, virus definition age: {} days.", ver, sig_age)
+                } else {
+                    format!("Engine v{}, usia definisi virus: {} hari.", ver, sig_age)
+                },
             });
         } else if av_on && rtp_on {
             score -= 10;
@@ -131,8 +170,32 @@ try {{
                 id: "defender".into(),
                 title: "Windows Defender Antivirus".into(),
                 status: "warning".into(),
-                summary: format!("Aktif, tetapi definisi sudah {} hari lalu", sig_age),
-                detail: format!("Engine v{}. Disarankan update definisi Windows Defender.", ver),
+                summary: if en {
+                    format!("Active, but definitions are {} days old", sig_age)
+                } else {
+                    format!("Aktif, tetapi definisi sudah {} hari lalu", sig_age)
+                },
+                detail: if en {
+                    format!("Engine v{}. Updating Windows Defender definitions is recommended.", ver)
+                } else {
+                    format!("Engine v{}. Disarankan update definisi Windows Defender.", ver)
+                },
+            });
+        } else if let Some(ref av_name) = third_party_av {
+            checks.push(SecurityCheckItem {
+                id: "defender".into(),
+                title: tr("Antivirus & Proteksi Real-Time", "Antivirus & Real-Time Protection").into(),
+                status: "ok".into(),
+                summary: if en {
+                    format!("Protected by {}", av_name)
+                } else {
+                    format!("Dilindungi oleh {}", av_name)
+                },
+                detail: tr(
+                    "Windows Defender otomatis nonaktif karena antivirus pihak ketiga aktif di Security Center.",
+                    "Windows Defender is automatically deferred because a third-party antivirus is active in Security Center.",
+                )
+                .into(),
             });
         } else {
             score -= 30;
@@ -140,17 +203,50 @@ try {{
                 id: "defender".into(),
                 title: "Windows Defender Antivirus".into(),
                 status: "critical".into(),
-                summary: "Real-Time Protection tidak aktif!".into(),
-                detail: "Pastikan antivirus aktif atau gunakan antivirus pihak ketiga yang terpercaya.".into(),
+                summary: tr(
+                    "Real-Time Protection tidak aktif!",
+                    "Real-Time Protection is disabled!",
+                )
+                .into(),
+                detail: tr(
+                    "Pastikan antivirus aktif atau gunakan antivirus pihak ketiga yang terpercaya.",
+                    "Make sure antivirus is enabled or use a trusted third-party antivirus.",
+                )
+                .into(),
             });
         }
+    } else if let Some(ref av_name) = third_party_av {
+        checks.push(SecurityCheckItem {
+            id: "defender".into(),
+            title: tr("Antivirus & Proteksi Real-Time", "Antivirus & Real-Time Protection").into(),
+            status: "ok".into(),
+            summary: if en {
+                format!("Protected by {}", av_name)
+            } else {
+                format!("Dilindungi oleh {}", av_name)
+            },
+            detail: tr(
+                "Antivirus pihak ketiga terdeteksi aktif melalui Windows Security Center.",
+                "Third-party antivirus detected as active via Windows Security Center.",
+            )
+            .into(),
+        });
     } else {
+        unknown_critical_count += 1;
         checks.push(SecurityCheckItem {
             id: "defender".into(),
             title: "Windows Defender Antivirus".into(),
             status: "unknown".into(),
-            summary: "Tidak dapat membaca status Defender".into(),
-            detail: "Mungkin antivirus pihak ketiga aktif atau layanan Defender dibatasi.".into(),
+            summary: tr(
+                "Tidak dapat membaca status Defender",
+                "Unable to read Defender status",
+            )
+            .into(),
+            detail: tr(
+                "Mungkin antivirus pihak ketiga aktif atau layanan Defender dibatasi.",
+                "A third-party antivirus may be active or Defender service is restricted.",
+            )
+            .into(),
         });
     }
 
@@ -173,8 +269,12 @@ try {{
                 id: "firewall".into(),
                 title: "Windows Defender Firewall".into(),
                 status: "ok".into(),
-                summary: "Semua profil firewall aktif".into(),
-                detail: format!("Profil aktif: {}", enabled.join(", ")),
+                summary: tr("Semua profil firewall aktif", "All firewall profiles enabled").into(),
+                detail: if en {
+                    format!("Active profiles: {}", enabled.join(", "))
+                } else {
+                    format!("Profil aktif: {}", enabled.join(", "))
+                },
             });
         } else if !enabled.is_empty() {
             score -= 15;
@@ -182,8 +282,16 @@ try {{
                 id: "firewall".into(),
                 title: "Windows Defender Firewall".into(),
                 status: "warning".into(),
-                summary: format!("Profil nonaktif: {}", disabled.join(", ")),
-                detail: format!("Aktif: {} | Nonaktif: {}", enabled.join(", "), disabled.join(", ")),
+                summary: if en {
+                    format!("Disabled profiles: {}", disabled.join(", "))
+                } else {
+                    format!("Profil nonaktif: {}", disabled.join(", "))
+                },
+                detail: if en {
+                    format!("Enabled: {} | Disabled: {}", enabled.join(", "), disabled.join(", "))
+                } else {
+                    format!("Aktif: {} | Nonaktif: {}", enabled.join(", "), disabled.join(", "))
+                },
             });
         } else {
             score -= 25;
@@ -191,50 +299,105 @@ try {{
                 id: "firewall".into(),
                 title: "Windows Defender Firewall".into(),
                 status: "critical".into(),
-                summary: "Firewall nonaktif di semua profil!".into(),
-                detail: "Aktifkan Windows Firewall untuk melindungi port jaringan laptop.".into(),
+                summary: tr(
+                    "Firewall nonaktif di semua profil!",
+                    "Firewall is disabled on all profiles!",
+                )
+                .into(),
+                detail: tr(
+                    "Aktifkan Windows Firewall untuk melindungi port jaringan laptop.",
+                    "Enable Windows Firewall to protect your device network ports.",
+                )
+                .into(),
             });
         }
     } else {
+        unknown_critical_count += 1;
         checks.push(SecurityCheckItem {
             id: "firewall".into(),
             title: "Windows Defender Firewall".into(),
             status: "unknown".into(),
-            summary: "Status firewall tidak dapat dibaca".into(),
-            detail: "Coba jalankan aplikasi sebagai Administrator.".into(),
+            summary: tr("Status firewall tidak dapat dibaca", "Unable to read firewall status").into(),
+            detail: tr(
+                "Coba jalankan aplikasi sebagai Administrator.",
+                "Try running the app as Administrator.",
+            )
+            .into(),
         });
     }
 
-    // 3. UAC (Pure Registry)
+    // 3. UAC (Pure Registry — checks both EnableLUA and ConsentPromptBehaviorAdmin)
     #[cfg(windows)]
     {
-        let uac_status = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System")
-            .and_then(|k| k.get_value::<u32, _>("EnableLUA"));
+        let uac_key = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
+        let uac_status = uac_key
+            .as_ref()
+            .ok()
+            .and_then(|k| k.get_value::<u32, _>("EnableLUA").ok());
+        let consent_admin: u32 = uac_key
+            .as_ref()
+            .ok()
+            .and_then(|k| k.get_value::<u32, _>("ConsentPromptBehaviorAdmin").ok())
+            .unwrap_or(5);
         match uac_status {
-            Ok(1) => checks.push(SecurityCheckItem {
+            Some(1) if consent_admin == 0 => {
+                score -= 10;
+                checks.push(SecurityCheckItem {
+                    id: "uac".into(),
+                    title: "User Account Control (UAC)".into(),
+                    status: "warning".into(),
+                    summary: tr(
+                        "UAC disetel 'Never Notify' (konfirmasi otomatis)",
+                        "UAC is set to 'Never Notify' (auto-elevate)",
+                    )
+                    .into(),
+                    detail: tr(
+                        "ConsentPromptBehaviorAdmin = 0. Naikkan level UAC di Control Panel agar aplikasi tidak bisa elevasi tanpa konfirmasi.",
+                        "ConsentPromptBehaviorAdmin = 0. Raise the UAC slider in Control Panel so apps cannot elevate silently.",
+                    )
+                    .into(),
+                });
+            }
+            Some(1) => checks.push(SecurityCheckItem {
                 id: "uac".into(),
                 title: "User Account Control (UAC)".into(),
                 status: "ok".into(),
-                summary: "UAC aktif melindungi perubahan sistem".into(),
-                detail: "EnableLUA = 1. Aplikasi tidak bisa diam-diam mengambil hak Administrator.".into(),
+                summary: tr(
+                    "UAC aktif melindungi perubahan sistem",
+                    "UAC active protecting system changes",
+                )
+                .into(),
+                detail: tr(
+                    "EnableLUA = 1. Aplikasi tidak bisa diam-diam mengambil hak Administrator.",
+                    "EnableLUA = 1. Apps cannot silently elevate to Administrator privileges.",
+                )
+                .into(),
             }),
-            Ok(_) => {
+            Some(_) => {
                 score -= 20;
                 checks.push(SecurityCheckItem {
                     id: "uac".into(),
                     title: "User Account Control (UAC)".into(),
                     status: "critical".into(),
-                    summary: "UAC dalam kondisi nonaktif!".into(),
-                    detail: "Disarankan mengaktifkan UAC agar program mencurigakan tidak otomatis mendapat akses admin.".into(),
+                    summary: tr("UAC dalam kondisi nonaktif!", "UAC is disabled!").into(),
+                    detail: tr(
+                        "Disarankan mengaktifkan UAC agar program mencurigakan tidak otomatis mendapat akses admin.",
+                        "Enable UAC so untrusted programs cannot silently gain Administrator access.",
+                    )
+                    .into(),
                 });
             }
-            Err(_) => checks.push(SecurityCheckItem {
+            None => checks.push(SecurityCheckItem {
                 id: "uac".into(),
                 title: "User Account Control (UAC)".into(),
                 status: "unknown".into(),
-                summary: "Gagal membaca registry UAC".into(),
-                detail: "Tidak dapat mengakses HKLM Policies\\System.".into(),
+                summary: tr("Gagal membaca registry UAC", "Failed to read UAC registry").into(),
+                detail: tr(
+                    "Tidak dapat mengakses HKLM Policies\\System.",
+                    "Unable to access HKLM Policies\\System.",
+                )
+                .into(),
             }),
         }
     }
@@ -248,28 +411,48 @@ try {{
         if prot.eq_ignore_ascii_case("On") || prot == "1" {
             checks.push(SecurityCheckItem {
                 id: "bitlocker".into(),
-                title: "Enkripsi Drive C: (BitLocker)".into(),
+                title: tr("Enkripsi Drive C: (BitLocker)", "Drive C: Encryption (BitLocker)").into(),
                 status: "ok".into(),
-                summary: format!("Drive C: terenkripsi ({}%)", pct),
-                detail: format!("Status: {} ({}). Data aman jika laptop hilang.", prot, vol),
+                summary: if en {
+                    format!("Drive C: encrypted ({}%)", pct)
+                } else {
+                    format!("Drive C: terenkripsi ({}%)", pct)
+                },
+                detail: if en {
+                    format!("Status: {} ({}). Data stays protected if the laptop is lost.", prot, vol)
+                } else {
+                    format!("Status: {} ({}). Data aman jika laptop hilang.", prot, vol)
+                },
             });
         } else {
             score -= 10;
             checks.push(SecurityCheckItem {
                 id: "bitlocker".into(),
-                title: "Enkripsi Drive C: (BitLocker)".into(),
+                title: tr("Enkripsi Drive C: (BitLocker)", "Drive C: Encryption (BitLocker)").into(),
                 status: "warning".into(),
-                summary: "Drive C: belum terenkripsi".into(),
-                detail: format!("Status: {}. Pertimbangkan mengaktifkan Device Encryption / BitLocker.", vol),
+                summary: tr("Drive C: belum terenkripsi", "Drive C: is not encrypted").into(),
+                detail: if en {
+                    format!("Status: {}. Consider enabling Device Encryption / BitLocker.", vol)
+                } else {
+                    format!("Status: {}. Pertimbangkan mengaktifkan Device Encryption / BitLocker.", vol)
+                },
             });
         }
     } else {
         checks.push(SecurityCheckItem {
             id: "bitlocker".into(),
-            title: "Enkripsi Drive C: (BitLocker)".into(),
+            title: tr("Enkripsi Drive C: (BitLocker)", "Drive C: Encryption (BitLocker)").into(),
             status: "unknown".into(),
-            summary: "Perlu hak Administrator untuk cek BitLocker".into(),
-            detail: "Klik 'Restart sebagai Admin' di sidebar untuk memeriksa status enkripsi disk.".into(),
+            summary: tr(
+                "Perlu hak Administrator untuk cek BitLocker",
+                "Administrator rights needed to check BitLocker",
+            )
+            .into(),
+            detail: tr(
+                "Klik 'Jalankan sebagai Admin' di sidebar untuk memeriksa status enkripsi disk.",
+                "Click 'Run as Admin' in the sidebar to inspect disk encryption status.",
+            )
+            .into(),
         });
     }
 
@@ -284,8 +467,16 @@ try {{
                 id: "windows_update".into(),
                 title: "Windows Security Update".into(),
                 status: "ok".into(),
-                summary: format!("Update terakhir {} ({} hari lalu)", kb, days),
-                detail: format!("Patch {} terpasang pada {}.", kb, date),
+                summary: if en {
+                    format!("Latest update {} ({} days ago)", kb, days)
+                } else {
+                    format!("Update terakhir {} ({} hari lalu)", kb, days)
+                },
+                detail: if en {
+                    format!("Patch {} installed on {}.", kb, date)
+                } else {
+                    format!("Patch {} terpasang pada {}.", kb, date)
+                },
             });
         } else {
             score -= 10;
@@ -293,8 +484,16 @@ try {{
                 id: "windows_update".into(),
                 title: "Windows Security Update".into(),
                 status: "warning".into(),
-                summary: format!("Update terakhir sudah {} hari lalu ({})", days, date),
-                detail: format!("Patch terakhir: {}. Buka Windows Update untuk mengecek patch terbaru.", kb),
+                summary: if en {
+                    format!("Last update was {} days ago ({})", days, date)
+                } else {
+                    format!("Update terakhir sudah {} hari lalu ({})", days, date)
+                },
+                detail: if en {
+                    format!("Last patch: {}. Open Windows Update to check for newer patches.", kb)
+                } else {
+                    format!("Patch terakhir: {}. Buka Windows Update untuk mengecek patch terbaru.", kb)
+                },
             });
         }
     } else {
@@ -302,42 +501,76 @@ try {{
             id: "windows_update".into(),
             title: "Windows Security Update".into(),
             status: "unknown".into(),
-            summary: "Riwayat patch tidak terbaca".into(),
-            detail: "Periksa langsung di menu Settings > Windows Update.".into(),
+            summary: tr("Riwayat patch tidak terbaca", "Patch history unavailable").into(),
+            detail: tr(
+                "Periksa langsung di menu Settings > Windows Update.",
+                "Check directly in Settings > Windows Update.",
+            )
+            .into(),
         });
     }
 
-    // 6. Windows SmartScreen Filter (Pure Registry)
+    // 6. Windows SmartScreen Filter (Pure Registry — checks Explorer, Group Policy & AppHost)
     #[cfg(windows)]
     {
+        let ss_policy_off = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\Policies\\Microsoft\\Windows\\System")
+            .and_then(|k| k.get_value::<u32, _>("EnableSmartScreen"))
+            .map(|v| v == 0)
+            .unwrap_or(false);
+        let ss_apphost_off = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\AppHost")
+            .and_then(|k| k.get_value::<u32, _>("EnableWebContentEvaluation"))
+            .map(|v| v == 0)
+            .unwrap_or(false);
         let ss = RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer")
             .and_then(|k| k.get_value::<String, _>("SmartScreenEnabled"));
-        match ss {
-            Ok(val) if val.eq_ignore_ascii_case("Off") => {
-                score -= 10;
-                checks.push(SecurityCheckItem {
-                    id: "smartscreen".into(),
-                    title: "Windows SmartScreen Filter".into(),
-                    status: "warning".into(),
-                    summary: "SmartScreen dalam kondisi nonaktif".into(),
-                    detail: "Aktifkan SmartScreen di Windows Security untuk memblokir file unduhan berbahaya.".into(),
-                });
-            }
-            Ok(val) => checks.push(SecurityCheckItem {
+        if ss_policy_off || ss_apphost_off || matches!(ss.as_deref(), Ok(v) if v.eq_ignore_ascii_case("Off")) {
+            score -= 10;
+            checks.push(SecurityCheckItem {
+                id: "smartscreen".into(),
+                title: "Windows SmartScreen Filter".into(),
+                status: "warning".into(),
+                summary: tr("SmartScreen dalam kondisi nonaktif", "SmartScreen is disabled").into(),
+                detail: tr(
+                    "Aktifkan SmartScreen di Windows Security untuk memblokir file unduhan berbahaya.",
+                    "Enable SmartScreen in Windows Security to block malicious downloads.",
+                )
+                .into(),
+            });
+        } else if let Ok(val) = ss {
+            checks.push(SecurityCheckItem {
                 id: "smartscreen".into(),
                 title: "Windows SmartScreen Filter".into(),
                 status: "ok".into(),
-                summary: format!("SmartScreen aktif ({})", val),
-                detail: "Melindungi sistem dari aplikasi asing dan file unduhan tidak dikenal.".into(),
-            }),
-            Err(_) => checks.push(SecurityCheckItem {
+                summary: if en {
+                    format!("SmartScreen active ({})", val)
+                } else {
+                    format!("SmartScreen aktif ({})", val)
+                },
+                detail: tr(
+                    "Melindungi sistem dari aplikasi asing dan file unduhan tidak dikenal.",
+                    "Protects your system from unrecognized apps and downloaded files.",
+                )
+                .into(),
+            });
+        } else {
+            checks.push(SecurityCheckItem {
                 id: "smartscreen".into(),
                 title: "Windows SmartScreen Filter".into(),
                 status: "ok".into(),
-                summary: "SmartScreen menggunakan pengaturan bawaan Windows".into(),
-                detail: "Tidak ditemukan override yang menonaktifkan SmartScreen.".into(),
-            }),
+                summary: tr(
+                    "SmartScreen menggunakan pengaturan bawaan Windows",
+                    "SmartScreen uses Windows default protection",
+                )
+                .into(),
+                detail: tr(
+                    "Tidak ditemukan override yang menonaktifkan SmartScreen.",
+                    "No override disabling SmartScreen was found.",
+                )
+                .into(),
+            });
         }
     }
 
@@ -352,8 +585,16 @@ try {{
                 id: "rdp".into(),
                 title: "Remote Desktop (RDP) Exposure".into(),
                 status: "ok".into(),
-                summary: "Remote Desktop nonaktif (port 3389 tertutup)".into(),
-                detail: "Mengurangi permukaan serangan jarak jauh pada jaringan publik/Wi-Fi.".into(),
+                summary: tr(
+                    "Remote Desktop nonaktif (port 3389 tertutup)",
+                    "Remote Desktop disabled (port 3389 closed)",
+                )
+                .into(),
+                detail: tr(
+                    "Mengurangi permukaan serangan jarak jauh pada jaringan publik/Wi-Fi.",
+                    "Reduces remote attack surface on public networks and Wi-Fi.",
+                )
+                .into(),
             }),
             Ok(0) => {
                 score -= 10;
@@ -361,15 +602,23 @@ try {{
                     id: "rdp".into(),
                     title: "Remote Desktop (RDP) Exposure".into(),
                     status: "warning".into(),
-                    summary: "Remote Desktop aktif — pastikan hanya dipakai jika perlu".into(),
-                    detail: "Jika tidak menggunakan RDP, nonaktifkan di Settings > System > Remote Desktop.".into(),
+                    summary: tr(
+                        "Remote Desktop aktif — pastikan hanya dipakai jika perlu",
+                        "Remote Desktop is enabled — keep on only if needed",
+                    )
+                    .into(),
+                    detail: tr(
+                        "Jika tidak menggunakan RDP, nonaktifkan di Settings > System > Remote Desktop.",
+                        "If you do not use RDP, disable it in Settings > System > Remote Desktop.",
+                    )
+                    .into(),
                 });
             }
             _ => {}
         }
     }
 
-    // 8. Ransomware Protection (Controlled Folder Access)
+    // 8. Ransomware Protection (Controlled Folder Access) — always show card even if unreadable
     if let Some(val) = cfa_line.strip_prefix("OK|") {
         let v = val.trim();
         if v == "1" {
@@ -377,18 +626,57 @@ try {{
                 id: "ransomware_cfa".into(),
                 title: "Ransomware Protection (Controlled Folder)".into(),
                 status: "ok".into(),
-                summary: "Controlled Folder Access aktif".into(),
-                detail: "Folder penting (Documents, Pictures, Desktop) terlindungi dari enkripsi aplikasi asing.".into(),
+                summary: tr(
+                    "Controlled Folder Access aktif",
+                    "Controlled Folder Access enabled",
+                )
+                .into(),
+                detail: tr(
+                    "Folder penting (Documents, Pictures, Desktop) terlindungi dari enkripsi aplikasi asing.",
+                    "Key folders (Documents, Pictures, Desktop) are protected against unauthorized encryption.",
+                )
+                .into(),
             });
         } else {
             checks.push(SecurityCheckItem {
                 id: "ransomware_cfa".into(),
                 title: "Ransomware Protection (Controlled Folder)".into(),
                 status: "unknown".into(),
-                summary: "Controlled Folder Access belum diaktifkan (opsional)".into(),
-                detail: "Dapat diaktifkan di Windows Security > Virus & threat protection > Ransomware protection.".into(),
+                summary: tr(
+                    "Controlled Folder Access belum diaktifkan (opsional)",
+                    "Controlled Folder Access is not enabled (optional)",
+                )
+                .into(),
+                detail: tr(
+                    "Dapat diaktifkan di Windows Security > Virus & threat protection > Ransomware protection.",
+                    "Can be enabled in Windows Security > Virus & threat protection > Ransomware protection.",
+                )
+                .into(),
             });
         }
+    } else {
+        checks.push(SecurityCheckItem {
+            id: "ransomware_cfa".into(),
+            title: "Ransomware Protection (Controlled Folder)".into(),
+            status: "unknown".into(),
+            summary: tr(
+                "Status Controlled Folder Access tidak terbaca (perlu hak Admin / Defender)",
+                "Controlled Folder Access status unavailable (requires Admin / Defender)",
+            )
+            .into(),
+            detail: tr(
+                "Jalankan sebagai Administrator atau periksa langsung di Windows Security > Ransomware protection.",
+                "Run as Administrator or check directly in Windows Security > Ransomware protection.",
+            )
+            .into(),
+        });
+    }
+
+    // Never report a misleading 100/100 green score if core Defender & Firewall queries failed
+    if unknown_critical_count >= 2 {
+        score = score.min(70);
+    } else if unknown_critical_count == 1 {
+        score = score.min(85);
     }
 
     SecurityAuditReport {
@@ -439,7 +727,11 @@ fn estimate_startup_impact(name: &str, command: &str) -> (String, String) {
     if heavy_keywords.iter().any(|k| combined.contains(k)) {
         return (
             "High".into(),
-            "Aplikasi berat / Electron / sync background".into(),
+            tr(
+                "Aplikasi berat / Electron / sync background",
+                "Heavy app / Electron / background sync",
+            )
+            .into(),
         );
     }
 
@@ -453,23 +745,47 @@ fn estimate_startup_impact(name: &str, command: &str) -> (String, String) {
             if size_mb >= 40.0 {
                 return (
                     "High".into(),
-                    format!("Binary besar ({:.0} MB)", size_mb),
+                    if is_en() {
+                        format!("Large binary ({:.0} MB)", size_mb)
+                    } else {
+                        format!("Binary besar ({:.0} MB)", size_mb)
+                    },
                 );
             }
             if size_mb >= 8.0 {
                 return (
                     "Medium".into(),
-                    format!("Binary menengah ({:.1} MB)", size_mb),
+                    if is_en() {
+                        format!("Medium binary ({:.1} MB)", size_mb)
+                    } else {
+                        format!("Binary menengah ({:.1} MB)", size_mb)
+                    },
                 );
             }
         }
     }
 
     if medium_keywords.iter().any(|k| combined.contains(k)) {
-        return ("Medium".into(), "Service / updater sistem".into());
+        return (
+            "Medium".into(),
+            tr("Service / updater sistem", "System service / updater").into(),
+        );
     }
 
-    ("Low".into(), "Utilitas ringan".into())
+    ("Low".into(), tr("Utilitas ringan", "Lightweight utility").into())
+}
+
+#[cfg(windows)]
+fn is_startup_disabled_in_taskmgr(hive: winreg::HKEY, approved_subkey: &str, name: &str) -> bool {
+    if let Ok(key) = RegKey::predef(hive).open_subkey(approved_subkey) {
+        if let Ok(raw) = key.get_raw_value(name) {
+            if let Some(&first) = raw.bytes.first() {
+                // Windows Task Manager marks disabled startup entries with an odd first byte (0x03, 0x07, etc.)
+                return first % 2 == 1;
+            }
+        }
+    }
+    false
 }
 
 pub fn list_startup_items() -> Vec<StartupItem> {
@@ -478,10 +794,11 @@ pub fn list_startup_items() -> Vec<StartupItem> {
 
     #[cfg(windows)]
     {
-        let reg_sources: Vec<(winreg::HKEY, &str, &str, &str, bool)> = vec![
+        let reg_sources: Vec<(winreg::HKEY, &str, &str, &str, &str, bool)> = vec![
             (
                 HKEY_CURRENT_USER,
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
                 "HKCU\\...\\Run",
                 "User",
                 true,
@@ -489,6 +806,7 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             (
                 HKEY_LOCAL_MACHINE,
                 "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
                 "HKLM\\...\\Run",
                 "Machine",
                 is_admin,
@@ -496,15 +814,19 @@ pub fn list_startup_items() -> Vec<StartupItem> {
             (
                 HKEY_LOCAL_MACHINE,
                 "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run32",
                 "HKLM\\WOW6432Node\\...\\Run",
                 "Machine",
                 is_admin,
             ),
         ];
 
-        for (hive, subkey, loc_label, scope, can_delete) in reg_sources {
+        for (hive, subkey, approved_key, loc_label, scope, can_delete) in reg_sources {
             if let Ok(key) = RegKey::predef(hive).open_subkey(subkey) {
                 for (name, val) in key.enum_values().flatten() {
+                    if is_startup_disabled_in_taskmgr(hive, approved_key, &name) {
+                        continue;
+                    }
                     let cmd = val.to_string();
                     let (impact, impact_reason) = estimate_startup_impact(&name, &cmd);
                     let id = format!("REG|{}|{}|{}", scope, subkey, name);
@@ -546,6 +868,21 @@ pub fn list_startup_items() -> Vec<StartupItem> {
                     if fname.eq_ignore_ascii_case("desktop.ini") {
                         continue;
                     }
+                    #[cfg(windows)]
+                    {
+                        let hive = if scope == "User Folder" {
+                            HKEY_CURRENT_USER
+                        } else {
+                            HKEY_LOCAL_MACHINE
+                        };
+                        if is_startup_disabled_in_taskmgr(
+                            hive,
+                            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder",
+                            &fname,
+                        ) {
+                            continue;
+                        }
+                    }
                     let full = path.to_string_lossy().to_string();
                     let (impact, impact_reason) = estimate_startup_impact(&fname, &full);
                     items.push(StartupItem {
@@ -580,17 +917,21 @@ pub fn remove_startup_item(id: &str) -> Result<String, String> {
     if let Some(file_path) = id.strip_prefix("FILE|") {
         let p = Path::new(file_path);
         if !p.exists() {
-            return Err("File startup tidak ditemukan.".into());
+            return Err(tr("File startup tidak ditemukan.", "Startup file not found.").into());
         }
         crate::storage::delete_to_recycle_bin_safe(p)?;
-        return Ok(format!("Startup shortcut '{}' dipindahkan ke Recycle Bin.", file_path));
+        return Ok(if is_en() {
+            format!("Startup shortcut '{}' moved to Recycle Bin.", file_path)
+        } else {
+            format!("Startup shortcut '{}' dipindahkan ke Recycle Bin.", file_path)
+        });
     }
 
     #[cfg(windows)]
     if let Some(rest) = id.strip_prefix("REG|") {
         let parts: Vec<&str> = rest.splitn(3, '|').collect();
         if parts.len() != 3 {
-            return Err("Format ID startup tidak valid.".into());
+            return Err(tr("Format ID startup tidak valid.", "Invalid startup ID format.").into());
         }
         let scope = parts[0];
         let subkey = parts[1];
@@ -604,17 +945,33 @@ pub fn remove_startup_item(id: &str) -> Result<String, String> {
         let key = RegKey::predef(hive)
             .open_subkey_with_flags(subkey, KEY_SET_VALUE)
             .map_err(|e| {
-                format!(
-                    "Gagal membuka Registry untuk menghapus '{}': {}. Jalankan sebagai Administrator jika ini startup Machine.",
-                    value_name, e
-                )
+                if is_en() {
+                    format!(
+                        "Failed to open Registry to remove '{}': {}. Run as Administrator for Machine startups.",
+                        value_name, e
+                    )
+                } else {
+                    format!(
+                        "Gagal membuka Registry untuk menghapus '{}': {}. Jalankan sebagai Administrator jika ini startup Machine.",
+                        value_name, e
+                    )
+                }
             })?;
-        key.delete_value(value_name)
-            .map_err(|e| format!("Gagal menghapus entry '{}': {e}", value_name))?;
-        return Ok(format!("Entry startup '{}' berhasil dihapus dari Registry.", value_name));
+        key.delete_value(value_name).map_err(|e| {
+            if is_en() {
+                format!("Failed to delete entry '{}': {e}", value_name)
+            } else {
+                format!("Gagal menghapus entry '{}': {e}", value_name)
+            }
+        })?;
+        return Ok(if is_en() {
+            format!("Startup entry '{}' removed from Registry.", value_name)
+        } else {
+            format!("Entry startup '{}' berhasil dihapus dari Registry.", value_name)
+        });
     }
 
-    Err("Tipe item startup tidak dikenali.".into())
+    Err(tr("Tipe item startup tidak dikenali.", "Unrecognized startup item type.").into())
 }
 
 fn split_host_port(addr: &str) -> (String, String) {
@@ -627,6 +984,52 @@ fn split_host_port(addr: &str) -> (String, String) {
         return (addr[..idx].to_string(), addr[idx + 1..].to_string());
     }
     (addr.to_string(), "-".to_string())
+}
+
+fn normalize_tcp_state(raw: &str) -> String {
+    let upper = raw.trim().to_uppercase();
+    match upper.as_str() {
+        "ESTABLISHED" | "TERHUBUNG" | "HERGESTELLT" | "ÉTABLI" | "ETABLI" | "ESTABLECIDO" => {
+            "ESTABLISHED".to_string()
+        }
+        "LISTENING" | "MENDENGARKAN" | "ABHÖREN" | "ABHOREN" | "ÉCOUTE" | "ECOUTE" | "ESCUCHANDO" => {
+            "LISTENING".to_string()
+        }
+        _ => upper,
+    }
+}
+
+/// Returns true only for public routable internet IP addresses (excludes loopback, link-local,
+/// unspecified, and RFC1918 / IPv6 ULA private LAN ranges).
+fn is_external_ip(addr: &str) -> bool {
+    let clean = addr.trim().trim_start_matches('[').trim_end_matches(']');
+    if clean.is_empty() || clean == "*" {
+        return false;
+    }
+    if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                !(v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast())
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || is_ula
+                    || is_link_local)
+            }
+        }
+    } else {
+        false
+    }
 }
 
 pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<NetworkConnection>, String> {
@@ -664,7 +1067,7 @@ pub fn list_network_connections(state: &Mutex<MonitorState>) -> Result<Vec<Netwo
         if cols[0] == "TCP" && cols.len() >= 5 {
             let (l_host, l_port) = split_host_port(cols[1]);
             let (r_host, r_port) = split_host_port(cols[2]);
-            let state_str = cols[3].to_string();
+            let state_str = normalize_tcp_state(cols[3]);
             let pid = cols[4].parse::<u32>().unwrap_or(0);
             let proc_name = pid_map
                 .get(&pid)
@@ -833,17 +1236,11 @@ pub fn scan_suspicious_processes(state: &Mutex<MonitorState>) -> Result<Vec<Susp
     let conns = list_network_connections(state)?;
     let external_pids: HashSet<u32> = conns
         .iter()
-        .filter(|c| {
-            c.state == "ESTABLISHED"
-                && !c.remote_address.starts_with("127.")
-                && !c.remote_address.starts_with("::1")
-                && c.remote_address != "[::1]"
-                && c.remote_address != "0.0.0.0"
-                && c.remote_address != "[::]"
-        })
+        .filter(|c| c.state == "ESTABLISHED" && is_external_ip(&c.remote_address))
         .map(|c| c.pid)
         .collect();
 
+    // Deduplicate by exe path while MERGING external connection flags (never drop a PID with external net!)
     let candidates: Vec<(u32, String, String, bool)> = {
         let mut guard = state
             .lock()
@@ -851,47 +1248,48 @@ pub fn scan_suspicious_processes(state: &Mutex<MonitorState>) -> Result<Vec<Susp
         guard.ensure_initialized();
         guard.sys.refresh_processes(ProcessesToUpdate::All, true);
 
-        guard
-            .sys
-            .processes()
-            .iter()
-            .filter_map(|(pid, proc_)| {
-                let exe = proc_.exe()?.to_string_lossy().to_string();
-                if exe.is_empty() {
-                    return None;
-                }
-                let pid_u32 = pid.as_u32();
-                let name = proc_.name().to_string_lossy().to_string();
-                let lower = exe.to_lowercase();
-                let is_temp_or_dl = lower.contains("\\appdata\\local\\temp\\")
-                    || lower.contains("\\windows\\temp\\")
-                    || lower.contains("\\users\\public\\")
-                    || lower.contains("\\downloads\\");
-                let has_ext = external_pids.contains(&pid_u32);
-                if is_temp_or_dl || has_ext {
-                    Some((pid_u32, name, exe, has_ext))
-                } else {
-                    None
-                }
-            })
-            .collect()
+        let mut merged: HashMap<String, (u32, String, String, bool)> = HashMap::new();
+        for (pid, proc_) in guard.sys.processes() {
+            let Some(exe_os) = proc_.exe() else {
+                continue;
+            };
+            let exe = exe_os.to_string_lossy().to_string();
+            if exe.is_empty() {
+                continue;
+            }
+            let pid_u32 = pid.as_u32();
+            let name = proc_.name().to_string_lossy().to_string();
+            let lower = exe.to_lowercase();
+            let is_temp_or_dl = lower.contains("\\appdata\\local\\temp\\")
+                || lower.contains("\\windows\\temp\\")
+                || lower.contains("\\users\\public\\")
+                || lower.contains("\\downloads\\");
+            let has_ext = external_pids.contains(&pid_u32);
+            if !(is_temp_or_dl || has_ext) {
+                continue;
+            }
+            merged
+                .entry(lower)
+                .and_modify(|e| {
+                    if has_ext && !e.3 {
+                        e.0 = pid_u32;
+                        e.3 = true;
+                    }
+                })
+                .or_insert((pid_u32, name, exe, has_ext));
+        }
+        merged.into_values().collect()
     };
 
-    // Deduplicate exe paths for fast batch Authenticode signature check in a single PowerShell call
-    let unique_paths: Vec<String> = candidates
-        .iter()
-        .map(|c| c.2.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
+    let unique_paths: Vec<String> = candidates.iter().map(|c| c.2.clone()).collect();
 
     let mut sig_map: HashMap<String, String> = HashMap::new();
     if !unique_paths.is_empty() {
-        // Safely pass paths over stdin so no file path can ever inject PowerShell code
+        // Safely pass paths via UTF-8 Base64 stdin (zero injection, full Unicode support, zero deadlock)
         let stdin_payload = unique_paths.join("\n");
         let script = r#"
-$input | ForEach-Object {
-    $p = $_.Trim()
+foreach ($raw in $__md_lines) {
+    $p = $raw.Trim()
     if ($p.Length -gt 0) {
         $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue
         $st = if ($s) { $s.Status.ToString() } else { 'Unknown' }
@@ -909,13 +1307,9 @@ $input | ForEach-Object {
     }
 
     let mut results: Vec<SuspiciousProcess> = Vec::new();
-    let mut seen_exe: HashSet<String> = HashSet::new();
 
     for (pid, name, exe, has_ext) in candidates {
         let lower = exe.to_lowercase();
-        if !seen_exe.insert(lower.clone()) {
-            continue;
-        }
         let sig = sig_map
             .get(&lower)
             .cloned()
@@ -923,22 +1317,51 @@ $input | ForEach-Object {
         let mut reasons: Vec<String> = Vec::new();
 
         if lower.contains("\\appdata\\local\\temp\\") || lower.contains("\\windows\\temp\\") {
-            reasons.push("Berjalan dari folder Temp (lokasi umum dropper/skrip sementara)".into());
+            reasons.push(
+                tr(
+                    "Berjalan dari folder Temp (lokasi umum dropper/skrip sementara)",
+                    "Running from Temp folder (common location for temporary scripts/droppers)",
+                )
+                .into(),
+            );
         }
         if lower.contains("\\downloads\\") {
-            reasons.push("Berjalan langsung dari folder Downloads".into());
+            reasons.push(
+                tr(
+                    "Berjalan langsung dari folder Downloads",
+                    "Running directly from Downloads folder",
+                )
+                .into(),
+            );
         }
         if lower.contains("\\users\\public\\") {
-            reasons.push("Berjalan dari folder Users\\Public".into());
+            reasons.push(
+                tr(
+                    "Berjalan dari folder Users\\Public",
+                    "Running from Users\\Public folder",
+                )
+                .into(),
+            );
         }
         let is_unsigned = sig != "Valid" && sig != "Unknown";
         if is_unsigned && has_ext {
-            reasons.push(format!(
-                "Memiliki koneksi internet aktif tanpa tanda tangan digital valid ({})",
-                sig
-            ));
+            reasons.push(if is_en() {
+                format!(
+                    "Active external internet connection without a valid digital signature ({})",
+                    sig
+                )
+            } else {
+                format!(
+                    "Memiliki koneksi internet aktif tanpa tanda tangan digital valid ({})",
+                    sig
+                )
+            });
         } else if is_unsigned && !reasons.is_empty() {
-            reasons.push(format!("Tanda tangan digital tidak valid ({})", sig));
+            reasons.push(if is_en() {
+                format!("Invalid or missing digital signature ({})", sig)
+            } else {
+                format!("Tanda tangan digital tidak valid ({})", sig)
+            });
         }
 
         if !reasons.is_empty() {
@@ -1002,7 +1425,7 @@ fn filetime_to_unix_secs(ft: u64) -> Option<i64> {
 
 fn filetime_to_local_string(ft: u64) -> String {
     if ft == 0 {
-        return "Belum pernah".into();
+        return tr("Belum pernah", "Never").into();
     }
     let Some(unix_secs) = filetime_to_unix_secs(ft) else {
         return "-".into();
@@ -1042,7 +1465,14 @@ fn is_privacy_entry_truly_active(
     if require_running_exe {
         return running_names.contains(app_name_lower) || running_paths.contains(decoded_path_lower);
     }
-    true
+    // Packaged UWP apps: verify at least one running process belongs to this package or shares its token
+    // so crashed UWP apps (Teams/WhatsApp/Camera) don't stay stuck "ACTIVE NOW" until reboot
+    let pkg_prefix = decoded_path_lower.split('_').next().unwrap_or(app_name_lower);
+    let short_token = pkg_prefix.rsplit('.').next().unwrap_or(pkg_prefix);
+    running_paths.iter().any(|p| p.contains(pkg_prefix))
+        || running_names
+            .iter()
+            .any(|n| n.starts_with(short_token) || n.contains(short_token))
 }
 
 pub fn list_privacy_access(state: &Mutex<MonitorState>) -> Vec<PrivacyAccessEntry> {
@@ -1167,6 +1597,41 @@ pub fn list_privacy_access(state: &Mutex<MonitorState>) -> Vec<PrivacyAccessEntr
     entries.into_iter().take(60).map(|(_, e)| e).collect()
 }
 
+fn parse_ping_latency_ms(text: &str) -> Option<u32> {
+    // Locale-independent parser: matches English ("time=14ms", "time<1ms"),
+    // Indonesian ("waktu=14md", "waktu<1md"), German ("Zeit=14ms"), French ("temps=14 ms"), etc.
+    let lower = text.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' || bytes[i] == b'<' {
+            let is_lt = bytes[i] == b'<';
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            let num_start = j;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > num_start {
+                let mut u = j;
+                while u < bytes.len() && bytes[u] == b' ' {
+                    u += 1;
+                }
+                let rem = &lower[u..];
+                if rem.starts_with("ms") || rem.starts_with("md") {
+                    if let Ok(val) = lower[num_start..j].parse::<u32>() {
+                        return Some(if is_lt && val <= 1 { 1 } else { val });
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn ping_host_ms(host: &str) -> Option<u32> {
     let mut cmd = Command::new("ping");
     cmd.args(["-n", "1", "-w", "1500", host]);
@@ -1174,22 +1639,7 @@ fn ping_host_ms(host: &str) -> Option<u32> {
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd.output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    // Matches "time=14ms", "time<1ms", or localized "waktu=14ms"
-    for token in text.split_whitespace() {
-        let lower = token.to_lowercase();
-        if (lower.starts_with("time=") || lower.starts_with("waktu=")) && lower.ends_with("ms") {
-            let num = lower
-                .split_once('=')
-                .map(|(_, v)| v.trim_end_matches("ms"))
-                .unwrap_or("");
-            if let Ok(ms) = num.parse::<u32>() {
-                return Some(ms);
-            }
-        } else if lower.contains("<1ms") {
-            return Some(1);
-        }
-    }
-    None
+    parse_ping_latency_ms(&text)
 }
 
 pub fn get_network_diagnostics() -> NetworkDiagnostics {
@@ -1211,20 +1661,38 @@ pub fn get_network_diagnostics() -> NetworkDiagnostics {
             if let Some((k, v)) = line.split_once(':') {
                 let key = k.trim().to_lowercase();
                 let val = v.trim().to_string();
-                if key == "state" && val.to_lowercase().contains("connected") && !val.to_lowercase().contains("disconnected") {
-                    wifi_connected = true;
-                } else if key == "ssid" && ssid.is_empty() {
+                let val_low = val.to_lowercase();
+                if matches!(key.as_str(), "state" | "status" | "keadaan" | "état" | "estado" | "zustand") {
+                    if (val_low.contains("connected")
+                        || val_low.contains("terhubung")
+                        || val_low.contains("verbunden")
+                        || val_low.contains("connecté")
+                        || val_low.contains("conectado"))
+                        && !(val_low.contains("disconnected")
+                            || val_low.contains("terputus")
+                            || val_low.contains("tidak terhubung")
+                            || val_low.contains("getrennt")
+                            || val_low.contains("déconnecté")
+                            || val_low.contains("desconectado"))
+                    {
+                        wifi_connected = true;
+                    }
+                } else if key == "ssid" && ssid.is_empty() && !val.is_empty() {
                     ssid = val;
-                } else if key == "signal" {
+                } else if matches!(key.as_str(), "signal" | "sinyal" | "señal" | "stärke") {
                     signal_percent = val.trim_end_matches('%').trim().parse::<u8>().ok();
-                } else if key == "radio type" {
+                } else if key.contains("radio") || key.contains("tipe radio") || key.contains("jenis radio") {
                     radio_type = val;
-                } else if key.starts_with("receive rate") {
+                } else if key.starts_with("receive rate") || key.contains("kecepatan terima") || key.contains("empfangsrate") {
                     rx_mbps = format!("{} Mbps", val);
-                } else if key.starts_with("transmit rate") {
+                } else if key.starts_with("transmit rate") || key.contains("kecepatan kirim") || key.contains("übertragungsrate") {
                     tx_mbps = format!("{} Mbps", val);
                 }
             }
+        }
+        // Fallback: if SSID + signal were parsed even on an unknown locale's State label, treat as connected
+        if !wifi_connected && !ssid.is_empty() && signal_percent.is_some() {
+            wifi_connected = true;
         }
     }
 
@@ -1269,8 +1737,7 @@ Write-Output "$gw|$dns"
 pub fn list_system_events() -> Result<Vec<SystemEventItem>, String> {
     let script = r#"
 $events = Get-WinEvent -FilterHashtable @{ LogName='System','Application'; Level=1,2 } -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object {
-    $msg = if ($_.Message) { ($_.Message -replace '\r?\n', ' ').Trim() } else { "(Tidak ada detail)" }
-    if ($msg.Length -gt 220) { $msg = $msg.Substring(0, 220) + "..." }
+    $msg = if ($_.Message) { ($_.Message -replace '\r?\n', ' ').Trim() } else { "" }
     [PSCustomObject]@{
         time = $_.TimeCreated.ToString("yyyy-MM-dd HH:mm:ss")
         logName = [string]$_.LogName
@@ -1283,28 +1750,54 @@ $events = Get-WinEvent -FilterHashtable @{ LogName='System','Application'; Level
 if ($null -eq $events) { Write-Output "[]" } else { ConvertTo-Json -Compress -InputObject @($events) }
 "#;
     let out = run_hidden_powershell(script)?;
-    parse_ps_json_array::<SystemEventItem>(&out)
-        .map_err(|e| format!("Gagal membaca Event Log Windows: {e}"))
+    let mut items = parse_ps_json_array::<SystemEventItem>(&out)
+        .map_err(|e| format!("Gagal membaca Event Log Windows: {e}"))?;
+    // Safely truncate on Unicode scalar boundaries in Rust (never splits UTF-16 surrogate pairs)
+    for ev in &mut items {
+        if ev.message.is_empty() {
+            ev.message = tr("(Tidak ada detail)", "(No details)").into();
+        } else if ev.message.chars().count() > 220 {
+            let trunc: String = ev.message.chars().take(220).collect();
+            ev.message = format!("{}...", trunc);
+        }
+    }
+    Ok(items)
 }
 
 pub async fn inspect_file_security(
     path_str: String,
     vt_api_key: Option<String>,
 ) -> Result<FileSecurityReport, String> {
-    let path_clone = path_str.clone();
+    let path_clone = path_str.trim().trim_matches('"').to_string();
     let base_report = tauri::async_runtime::spawn_blocking(move || -> Result<FileSecurityReport, String> {
         let p = Path::new(&path_clone);
         if !p.exists() || !p.is_file() {
-            return Err(format!("File tidak ditemukan: {}", path_clone));
+            return Err(if is_en() {
+                format!("File not found: {}", path_clone)
+            } else {
+                format!("File tidak ditemukan: {}", path_clone)
+            });
         }
-        let meta = fs::metadata(p).map_err(|e| format!("Gagal membaca metadata file: {e}"))?;
+        let meta = fs::metadata(p).map_err(|e| {
+            if is_en() {
+                format!("Failed to read file metadata: {e}")
+            } else {
+                format!("Gagal membaca metadata file: {e}")
+            }
+        })?;
         let size_bytes = meta.len();
         let file_name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path_clone.clone());
 
-        let mut file = File::open(p).map_err(|e| format!("Gagal membuka file: {e}"))?;
+        let mut file = File::open(p).map_err(|e| {
+            if is_en() {
+                format!("Failed to open file: {e}")
+            } else {
+                format!("Gagal membuka file: {e}")
+            }
+        })?;
         let mut md5_h = Md5::new();
         let mut sha1_h = Sha1::new();
         let mut sha256_h = Sha256::new();
@@ -1312,7 +1805,13 @@ pub async fn inspect_file_security(
 
         let mut buf = vec![0u8; 65536];
         loop {
-            let n = file.read(&mut buf).map_err(|e| format!("Gagal membaca file: {e}"))?;
+            let n = file.read(&mut buf).map_err(|e| {
+                if is_en() {
+                    format!("Failed to read file: {e}")
+                } else {
+                    format!("Gagal membaca file: {e}")
+                }
+            })?;
             if n == 0 {
                 break;
             }
@@ -1329,9 +1828,9 @@ pub async fn inspect_file_security(
         let blake3 = blake3_h.finalize().to_hex().to_string();
 
         let sig_script = r#"
-$p = ($input | Select-Object -First 1)
-if ($p) {
-    $s = Get-AuthenticodeSignature -LiteralPath $p.Trim() -ErrorAction SilentlyContinue
+$p = $__md_payload.Trim()
+if ($p.Length -gt 0) {
+    $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue
     if ($s) { Write-Output ($s.Status.ToString() + '|' + ($s.SignerCertificate.Subject)) }
 }
 "#;
@@ -1343,13 +1842,16 @@ if ($p) {
                 (
                     st,
                     if sg.is_empty() {
-                        "Tidak ada tanda tangan digital".to_string()
+                        tr("Tidak ada tanda tangan digital", "No digital signature").to_string()
                     } else {
                         sg
                     },
                 )
             }
-            _ => ("Unknown".to_string(), "Tidak dapat diverifikasi".to_string()),
+            _ => (
+                "Unknown".to_string(),
+                tr("Tidak dapat diverifikasi", "Unable to verify").to_string(),
+            ),
         };
 
         let virustotal_url = format!("https://www.virustotal.com/gui/file/{}", sha256);
@@ -1397,11 +1899,23 @@ if ($p) {
                             harmless,
                             undetected,
                             message: if malicious > 0 {
-                                format!("PERINGATAN: {} engine mendeteksi berbahaya!", malicious)
+                                if is_en() {
+                                    format!("WARNING: {} engines flagged this file as malicious!", malicious)
+                                } else {
+                                    format!("PERINGATAN: {} engine mendeteksi berbahaya!", malicious)
+                                }
                             } else if suspicious > 0 {
-                                format!("{} engine menandai mencurigakan.", suspicious)
+                                if is_en() {
+                                    format!("{} engines flagged this file as suspicious.", suspicious)
+                                } else {
+                                    format!("{} engine menandai mencurigakan.", suspicious)
+                                }
                             } else {
-                                "Bersih — tidak ada engine yang mendeteksi ancaman.".into()
+                                tr(
+                                    "Bersih — tidak ada engine yang mendeteksi ancaman.",
+                                    "Clean — no engines detected any threats.",
+                                )
+                                .into()
                             },
                         });
                     }
@@ -1412,7 +1926,11 @@ if ($p) {
                         suspicious: 0,
                         harmless: 0,
                         undetected: 0,
-                        message: "Hash file belum pernah tercatat di database VirusTotal.".into(),
+                        message: tr(
+                            "Hash file belum pernah tercatat di database VirusTotal.",
+                            "File hash is not yet recorded in the VirusTotal database.",
+                        )
+                        .into(),
                     });
                 } else {
                     report.vt_result = Some(VirusTotalSummary {
@@ -1421,7 +1939,11 @@ if ($p) {
                         suspicious: 0,
                         harmless: 0,
                         undetected: 0,
-                        message: format!("VirusTotal API mengembalikan status HTTP {}. Periksa API key Anda.", status),
+                        message: if is_en() {
+                            format!("VirusTotal API returned HTTP {}. Please check your API key.", status)
+                        } else {
+                            format!("VirusTotal API mengembalikan status HTTP {}. Periksa API key Anda.", status)
+                        },
                     });
                 }
             }
@@ -1432,7 +1954,11 @@ if ($p) {
                     suspicious: 0,
                     harmless: 0,
                     undetected: 0,
-                    message: format!("Gagal menghubungi VirusTotal: {}", e),
+                    message: if is_en() {
+                        format!("Failed to contact VirusTotal: {}", e)
+                    } else {
+                        format!("Gagal menghubungi VirusTotal: {}", e)
+                    },
                 });
             }
         }
@@ -1488,18 +2014,39 @@ fn is_protected_firewall_target(exe_path: &Path) -> bool {
 
 pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
     if !check_is_admin() {
-        return Err("Memblokir aplikasi lewat Windows Firewall memerlukan hak Administrator. Klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu.".into());
+        return Err(tr(
+            "Memblokir aplikasi lewat Windows Firewall memerlukan hak Administrator. Klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu.",
+            "Blocking apps via Windows Firewall requires Administrator privileges. Click 'Run as Admin' in the sidebar first.",
+        )
+        .into());
     }
-    let trimmed = exe_path.trim();
+    let trimmed = exe_path.trim().trim_matches('"').trim();
     let p = Path::new(trimmed);
     if !p.exists() || !p.is_file() {
-        return Err(format!("File executable tidak ditemukan: {}", trimmed));
+        return Err(if is_en() {
+            format!("Executable file not found: {}", trimmed)
+        } else {
+            format!("File executable tidak ditemukan: {}", trimmed)
+        });
+    }
+    let is_exe = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !is_exe {
+        return Err(tr(
+            "Hanya file aplikasi .exe yang dapat diblokir melalui Windows Firewall.",
+            "Only .exe executable files can be blocked via Windows Firewall.",
+        )
+        .into());
     }
     if is_protected_firewall_target(p) {
-        return Err(
-            "Proses sistem kritis Windows dilindungi dan tidak dapat diblokir demi stabilitas jaringan & Defender."
-                .into(),
-        );
+        return Err(tr(
+            "Proses sistem kritis Windows dilindungi dan tidak dapat diblokir demi stabilitas jaringan & Defender.",
+            "Critical Windows system processes are protected and cannot be blocked to keep networking & Defender stable.",
+        )
+        .into());
     }
     let app_name = p
         .file_name()
@@ -1511,9 +2058,8 @@ pub fn block_app_firewall(exe_path: &str) -> Result<String, String> {
     let payload = format!("{}\n{}", trimmed, path_hash);
 
     let script = r#"
-$lines = @($input)
-$p = if ($lines.Count -ge 1) { $lines[0].Trim() } else { '' }
-$h = if ($lines.Count -ge 2) { $lines[1].Trim() } else { '' }
+$p = if ($__md_lines.Count -ge 1) { $__md_lines[0].Trim() } else { '' }
+$h = if ($__md_lines.Count -ge 2) { $__md_lines[1].Trim() } else { '' }
 if ($p.Length -eq 0) { throw "Path kosong" }
 $name = [System.IO.Path]::GetFileName($p)
 $suffix = if ($h.Length -gt 0) { " [$h]" } else { '' }
@@ -1525,57 +2071,68 @@ New-NetFirewallRule -DisplayName $ruleIn  -Direction Inbound  -Program $p -Actio
 Write-Output "OK"
 "#;
     run_hidden_powershell_with_stdin(script, &payload)?;
-    Ok(format!(
-        "Akses internet untuk '{}' berhasil diblokir via Windows Firewall.",
-        app_name
-    ))
+    Ok(if is_en() {
+        format!("Internet access for '{}' blocked via Windows Firewall.", app_name)
+    } else {
+        format!(
+            "Akses internet untuk '{}' berhasil diblokir via Windows Firewall.",
+            app_name
+        )
+    })
 }
 
 pub fn unblock_app_firewall(display_name: &str) -> Result<String, String> {
     if !check_is_admin() {
-        return Err("Membuka blokir Windows Firewall memerlukan hak Administrator.".into());
+        return Err(tr(
+            "Membuka blokir Windows Firewall memerlukan hak Administrator.",
+            "Removing Windows Firewall blocks requires Administrator privileges.",
+        )
+        .into());
     }
     let trimmed = display_name.trim();
     if !trimmed.starts_with("MyDevice Block - ") {
-        return Err("Hanya rule yang dibuat oleh MyDevice yang dapat dihapus dari sini.".into());
+        return Err(tr(
+            "Hanya rule yang dibuat oleh MyDevice yang dapat dihapus dari sini.",
+            "Only firewall rules created by MyDevice can be removed here.",
+        )
+        .into());
     }
     // Exact string comparison (-eq) prevents PowerShell wildcard injection (*, ?, [...]) in Remove-NetFirewallRule
     let script = r#"
-$dn = ($input | Select-Object -First 1).Trim()
+$dn = $__md_payload.Trim()
 $matched = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $dn })
 if ($matched.Count -eq 0) { throw "Rule tidak ditemukan." }
 $matched | Remove-NetFirewallRule -ErrorAction Stop | Out-Null
 Write-Output "OK"
 "#;
     run_hidden_powershell_with_stdin(script, trimmed)?;
-    Ok(format!("Rule '{}' berhasil dihapus (blokir dibuka).", trimmed))
+    Ok(if is_en() {
+        format!("Rule '{}' removed (unblocked).", trimmed)
+    } else {
+        format!("Rule '{}' berhasil dihapus (blokir dibuka).", trimmed)
+    })
 }
 
-pub fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
-    let mut cmd = Command::new("arp");
-    cmd.arg("-a");
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Gagal menjalankan ARP scan: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-
+fn parse_arp_output(text: &str) -> Vec<LanDevice> {
     let mut devices: Vec<LanDevice> = Vec::new();
     let mut current_iface = String::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.to_lowercase().starts_with("interface:") {
-            let cols: Vec<&str> = trimmed.split_whitespace().collect();
-            if cols.len() >= 2 {
-                current_iface = cols[1].to_string();
+        // Locale-independent ARP interface header: e.g. "Interface: 192.168.1.5 --- 0x12"
+        // or Indonesian "Antarmuka: 192.168.1.5 --- 0x12"
+        if trimmed.contains("---") {
+            for tok in trimmed.split_whitespace() {
+                if tok.parse::<std::net::Ipv4Addr>().is_ok() {
+                    current_iface = tok.to_string();
+                    break;
+                }
             }
             continue;
         }
         let cols: Vec<&str> = trimmed.split_whitespace().collect();
-        if cols.len() >= 3 && cols[0].contains('.') && cols[1].contains('-') {
+        if cols.len() >= 3 && cols[0].parse::<std::net::Ipv4Addr>().is_ok() && cols[1].contains('-') {
             let ip = cols[0];
             let mac = cols[1].to_uppercase();
             let etype = cols[2];
@@ -1600,7 +2157,19 @@ pub fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
         }
     }
 
-    Ok(devices)
+    devices
+}
+
+pub fn scan_lan_devices() -> Result<Vec<LanDevice>, String> {
+    let mut cmd = Command::new("arp");
+    cmd.arg("-a");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Gagal menjalankan ARP scan: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_arp_output(&text))
 }
 
 #[cfg(test)]
@@ -1673,5 +2242,41 @@ mod tests {
         assert!(is_protected_firewall_target(Path::new("C:\\Windows\\System32\\svchost.exe")));
         assert!(is_protected_firewall_target(Path::new("C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe")));
         assert!(!is_protected_firewall_target(Path::new("C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe")));
+    }
+
+    #[test]
+    fn ping_parser_handles_multilingual_outputs() {
+        assert_eq!(parse_ping_latency_ms("Reply from 1.1.1.1: bytes=32 time=14ms TTL=56"), Some(14));
+        assert_eq!(parse_ping_latency_ms("Reply from 1.1.1.1: bytes=32 time<1ms TTL=56"), Some(1));
+        assert_eq!(parse_ping_latency_ms("Balasan dari 8.8.8.8: byte=32 waktu=23md TTL=117"), Some(23));
+        assert_eq!(parse_ping_latency_ms("Balasan dari 192.168.1.1: byte=32 waktu<1md TTL=64"), Some(1));
+        assert_eq!(parse_ping_latency_ms("Réponse de 1.1.1.1 : octets=32 temps=8 ms TTL=56"), Some(8));
+        assert_eq!(parse_ping_latency_ms("Request timed out."), None);
+    }
+
+    #[test]
+    fn external_ip_filters_private_lan_and_loopback() {
+        assert!(!is_external_ip("127.0.0.1"));
+        assert!(!is_external_ip("[::1]"));
+        assert!(!is_external_ip("192.168.1.25"));
+        assert!(!is_external_ip("10.0.0.5"));
+        assert!(!is_external_ip("172.16.4.8"));
+        assert!(!is_external_ip("0.0.0.0"));
+        assert!(is_external_ip("1.1.1.1"));
+        assert!(is_external_ip("142.250.190.46"));
+    }
+
+    #[test]
+    fn arp_parser_handles_non_english_interface_headers() {
+        let sample = "\
+Antarmuka: 192.168.1.10 --- 0xc
+  Alamat Internet      Alamat Fisik          Tipe
+  192.168.1.1          aa-bb-cc-dd-ee-ff     dinamis
+  192.168.1.255        ff-ff-ff-ff-ff-ff     statis
+";
+        let devs = parse_arp_output(sample);
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].ip, "192.168.1.1");
+        assert_eq!(devs[0].interface_ip, "192.168.1.10");
     }
 }

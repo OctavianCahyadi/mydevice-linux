@@ -17,26 +17,38 @@ import {
   Package,
   ArrowUp,
   Search,
+  Lock,
+  Unlock,
+  Download,
+  XCircle,
+  CheckCircle2,
+  AlertTriangle,
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  AppLanguage,
   CleanResult,
   CleanerCategory,
   DevJunkScanResult,
   DuplicateScanResult,
+  FileLockReport,
+  FileLockerProcess,
   InstalledApp,
   StorageAnalysis,
+  WingetUpgradeList,
 } from "../types";
 import { formatBytes, formatDuration } from "../utils/format";
 import { StorageTreemap } from "../components/Treemap";
 
 interface StoragePageProps {
+  language?: AppLanguage;
   onToast: (type: "success" | "error" | "info", text: string) => void;
 }
 
-type StorageTab = "cleaner" | "analyzer" | "duplicates" | "devjunk" | "apps";
+type StorageTab = "cleaner" | "analyzer" | "duplicates" | "devjunk" | "locks" | "apps";
 
-export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
+export const StoragePage: React.FC<StoragePageProps> = ({ language = "id", onToast }) => {
+  const en = language === "en";
   const [subTab, setSubTab] = useState<StorageTab>("cleaner");
 
   // Cleaner state
@@ -72,10 +84,34 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   const [uninstallingApp, setUninstallingApp] = useState<string | null>(null);
   const analyzeReqIdRef = useRef(0);
 
-  // Installed Apps state
+  // Installed Apps & Winget Updater state
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
   const [appSearch, setAppSearch] = useState("");
+  const [checkingWinget, setCheckingWinget] = useState(false);
+  const [wingetList, setWingetList] = useState<WingetUpgradeList | null>(null);
+  const [selectedWingetIds, setSelectedWingetIds] = useState<Record<string, boolean>>({});
+  const [updatingWingetId, setUpdatingWingetId] = useState<string | null>(null);
+  const [batchUpdatingWinget, setBatchUpdatingWinget] = useState(false);
+  const [wingetStatusMap, setWingetStatusMap] = useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
+
+  // File Lock Hunter state
+  const [lockPath, setLockPath] = useState("");
+  const [scanningLocks, setScanningLocks] = useState(false);
+  const [lockReport, setLockReport] = useState<FileLockReport | null>(null);
+  const [confirmKillLocker, setConfirmKillLocker] = useState<FileLockerProcess | null>(null);
+  const [killingLocker, setKillingLocker] = useState(false);
+  const lockRescanTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (lockRescanTimerRef.current != null) {
+        window.clearTimeout(lockRescanTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     api
@@ -100,13 +136,26 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
   }, [subTab]);
 
   useEffect(() => {
-    if (!confirmTrashFile) return;
+    if (!confirmTrashFile && !confirmKillLocker) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !trashing) setConfirmTrashFile(null);
+      if (e.key === "Escape") {
+        if (!trashing) setConfirmTrashFile(null);
+        if (!killingLocker) setConfirmKillLocker(null);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirmTrashFile, trashing]);
+  }, [confirmTrashFile, trashing, confirmKillLocker, killingLocker]);
+
+  const prevLangRef = useRef<AppLanguage>(language);
+  useEffect(() => {
+    if (prevLangRef.current === language) return;
+    prevLangRef.current = language;
+    api
+      .setAppLanguage(language)
+      .then(() => handleScanCleaner(true))
+      .catch(() => {});
+  }, [language]);
 
   const loadInstalledApps = async () => {
     setLoadingApps(true);
@@ -119,16 +168,176 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
     }
   };
 
-  const handleScanCleaner = async () => {
+  const handleCheckWingetUpdates = async () => {
+    if (checkingWinget || batchUpdatingWinget) return;
+    setCheckingWinget(true);
+    try {
+      const res = await api.checkWingetUpdates();
+      setWingetList(res);
+      setWingetStatusMap({});
+      const defaults: Record<string, boolean> = {};
+      res.apps.forEach((a) => {
+        defaults[a.id] = true;
+      });
+      setSelectedWingetIds(defaults);
+      onToast(res.wingetAvailable ? (res.apps.length > 0 ? "info" : "success") : "error", res.message);
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setCheckingWinget(false);
+    }
+  };
+
+  const handleUpgradeSingleWinget = async (pkgId: string, pkgName: string) => {
+    if (updatingWingetId || batchUpdatingWinget) return;
+    setUpdatingWingetId(pkgId);
+    try {
+      const res = await api.upgradeWingetApp(pkgId);
+      setWingetStatusMap((prev) => ({
+        ...prev,
+        [pkgId]: { ok: res.ok, message: res.message },
+      }));
+      onToast(res.ok ? "success" : "error", res.message);
+      if (res.ok) {
+        setSelectedWingetIds((prev) => ({ ...prev, [pkgId]: false }));
+      }
+    } catch (e) {
+      const msg = String(e);
+      setWingetStatusMap((prev) => ({ ...prev, [pkgId]: { ok: false, message: msg } }));
+      onToast("error", `${pkgName}: ${msg}`);
+    } finally {
+      setUpdatingWingetId(null);
+    }
+  };
+
+  const handleUpgradeSelectedWinget = async () => {
+    if (!wingetList || batchUpdatingWinget || updatingWingetId) return;
+    const targets = wingetList.apps.filter(
+      (a) => selectedWingetIds[a.id] && !wingetStatusMap[a.id]?.ok
+    );
+    if (targets.length === 0) {
+      onToast(
+        "info",
+        en
+          ? "Select at least one outdated app to update."
+          : "Pilih minimal satu aplikasi usang untuk diperbarui."
+      );
+      return;
+    }
+    setBatchUpdatingWinget(true);
+    let okCount = 0;
+    let failCount = 0;
+    for (const app of targets) {
+      setUpdatingWingetId(app.id);
+      try {
+        const res = await api.upgradeWingetApp(app.id);
+        setWingetStatusMap((prev) => ({
+          ...prev,
+          [app.id]: { ok: res.ok, message: res.message },
+        }));
+        if (res.ok) {
+          okCount += 1;
+          setSelectedWingetIds((prev) => ({ ...prev, [app.id]: false }));
+        } else {
+          failCount += 1;
+        }
+      } catch (e) {
+        failCount += 1;
+        setWingetStatusMap((prev) => ({
+          ...prev,
+          [app.id]: { ok: false, message: String(e) },
+        }));
+      }
+    }
+    setUpdatingWingetId(null);
+    setBatchUpdatingWinget(false);
+    onToast(
+      failCount === 0 ? "success" : okCount > 0 ? "info" : "error",
+      en
+        ? `Winget batch update finished: ${okCount} updated, ${failCount} failed.`
+        : `Update massal Winget selesai: ${okCount} berhasil, ${failCount} gagal.`
+    );
+    if (okCount > 0) {
+      loadInstalledApps();
+    }
+  };
+
+  const handleScanFileLocks = async (targetOverride?: string) => {
+    const target = (targetOverride ?? lockPath).trim();
+    if (!target) {
+      onToast(
+        "info",
+        en ? "Choose a file or folder first." : "Pilih file atau folder terlebih dahulu."
+      );
+      return;
+    }
+    setScanningLocks(true);
+    try {
+      const report = await api.findFileLocks(target);
+      setLockReport(report);
+      if (report.lockers.length === 0) {
+        onToast(
+          "success",
+          en
+            ? `All clear! No process is locking this path (${report.elapsedMs} ms).`
+            : `Aman! Tidak ada proses yang mengunci path ini (${report.elapsedMs} ms).`
+        );
+      } else {
+        onToast(
+          "info",
+          en
+            ? `Found ${report.lockers.length} process(es) locking this path (${report.elapsedMs} ms).`
+            : `Ditemukan ${report.lockers.length} proses yang mengunci path ini (${report.elapsedMs} ms).`
+        );
+      }
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setScanningLocks(false);
+    }
+  };
+
+  const handleKillLockerProcess = async (locker: FileLockerProcess) => {
+    if (killingLocker) return;
+    setKillingLocker(true);
+    try {
+      const msg = await api.killProcess(locker.pid, false);
+      onToast("success", msg);
+      setConfirmKillLocker(null);
+      if (lockReport?.targetPath) {
+        const targetToRescan = lockReport.targetPath;
+        if (lockRescanTimerRef.current != null) {
+          window.clearTimeout(lockRescanTimerRef.current);
+        }
+        lockRescanTimerRef.current = window.setTimeout(() => {
+          handleScanFileLocks(targetToRescan);
+        }, 300);
+      }
+    } catch (e) {
+      onToast("error", String(e));
+    } finally {
+      setKillingLocker(false);
+    }
+  };
+
+  const handleScanCleaner = async (preserveSelection = false) => {
     setScanningCleaner(true);
     try {
       const data = await api.scanCleaner();
       setCategories(data);
-      const defaults: Record<string, boolean> = {};
-      data.forEach((c) => {
-        defaults[c.id] = !c.requiresAdmin && c.group === "system" && c.sizeBytes > 0;
-      });
-      setSelectedCats(defaults);
+      if (!preserveSelection) {
+        const defaults: Record<string, boolean> = {};
+        data.forEach((c) => {
+          // Only pre-check 100% safe, non-destructive system caches (never auto-check Recycle Bin or GPU Shader Cache)
+          defaults[c.id] =
+            !c.requiresAdmin &&
+            c.group === "system" &&
+            c.riskLevel === "Safe" &&
+            c.id !== "recycle_bin" &&
+            c.sizeBytes > 0;
+        });
+        setSelectedCats(defaults);
+      }
     } catch (e) {
       onToast("error", String(e));
     } finally {
@@ -141,7 +350,10 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       .filter(([, checked]) => checked)
       .map(([id]) => id);
     if (ids.length === 0) {
-      onToast("info", "Pilih minimal satu kategori untuk dibersihkan.");
+      onToast(
+        "info",
+        en ? "Select at least one category to clean." : "Pilih minimal satu kategori untuk dibersihkan."
+      );
       return;
     }
     setCleaning(true);
@@ -151,15 +363,19 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       if (res.deletedFiles > 0) {
         onToast(
           "success",
-          `Berhasil membebaskan ${formatBytes(res.freedBytes)} (${res.deletedFiles} file dihapus).`
+          en
+            ? `Freed ${formatBytes(res.freedBytes)} (${res.deletedFiles} files deleted).`
+            : `Berhasil membebaskan ${formatBytes(res.freedBytes)} (${res.deletedFiles} file dihapus).`
         );
       } else if (res.skippedFiles > 0) {
         onToast(
           "info",
-          `0 file dihapus (${res.skippedFiles} file sedang dipakai atau memerlukan hak Administrator).`
+          en
+            ? `0 files deleted (${res.skippedFiles} files in use or require Administrator privileges).`
+            : `0 file dihapus (${res.skippedFiles} file sedang dipakai atau memerlukan hak Administrator).`
         );
       } else {
-        onToast("info", "Target yang dipilih sudah bersih.");
+        onToast("info", en ? "Selected targets are already clean." : "Target yang dipilih sudah bersih.");
       }
       await handleScanCleaner();
     } catch (e) {
@@ -207,11 +423,19 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
     try {
       const res = await api.moveToTrash([filePath]);
       if (res.deletedFiles > 0) {
-        onToast("success", `Dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)}).`);
+        onToast(
+          "success",
+          en
+            ? `Moved to Recycle Bin (${formatBytes(res.freedBytes)}).`
+            : `Dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)}).`
+        );
         setConfirmTrashFile(null);
         handleAnalyze();
       } else {
-        onToast("error", res.details[0] || "Gagal memindahkan file.");
+        onToast(
+          "error",
+          res.details[0] || (en ? "Failed to move file." : "Gagal memindahkan file.")
+        );
       }
     } catch (e) {
       onToast("error", String(e));
@@ -230,11 +454,18 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       const res = await api.findDuplicates(dupPath.trim(), safeMinKb);
       setDupResult(res);
       if (res.groups.length === 0) {
-        onToast("info", "Tidak ditemukan file duplikat di folder tersebut.");
+        onToast(
+          "info",
+          en
+            ? "No duplicate files found in this folder."
+            : "Tidak ditemukan file duplikat di folder tersebut."
+        );
       } else {
         onToast(
           "success",
-          `Ditemukan ${res.groups.length} grup duplikat (${formatBytes(res.totalWastedBytes)} bisa dihemat).`
+          en
+            ? `Found ${res.groups.length} duplicate groups (${formatBytes(res.totalWastedBytes)} reclaimable).`
+            : `Ditemukan ${res.groups.length} grup duplikat (${formatBytes(res.totalWastedBytes)} bisa dihemat).`
         );
       }
     } catch (e) {
@@ -261,7 +492,12 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       .filter(([, checked]) => checked)
       .map(([p]) => p);
     if (paths.length === 0) {
-      onToast("info", "Pilih file duplikat yang ingin dipindahkan ke Recycle Bin.");
+      onToast(
+        "info",
+        en
+          ? "Select duplicate files to move to Recycle Bin."
+          : "Pilih file duplikat yang ingin dipindahkan ke Recycle Bin."
+      );
       return;
     }
     if (dupResult) {
@@ -271,7 +507,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       if (fullySelectedGroups.length > 0) {
         onToast(
           "error",
-          `Peringatan: ${fullySelectedGroups.length} grup memiliki SEMUA salinan (termasuk file Utama) tercentang. Sisakan minimal 1 salinan agar file asli tidak ikut terhapus, atau klik 'Pilih Otomatis Salinan Ekstra'.`
+          en
+            ? `Warning: ${fullySelectedGroups.length} group(s) have ALL copies (including Original) checked. Leave at least 1 copy unchecked, or click 'Auto-Select Extra Copies'.`
+            : `Peringatan: ${fullySelectedGroups.length} grup memiliki SEMUA salinan (termasuk file Utama) tercentang. Sisakan minimal 1 salinan agar file asli tidak ikut terhapus, atau klik 'Pilih Otomatis Salinan Ekstra'.`
         );
         return;
       }
@@ -280,16 +518,26 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
     try {
       const res = await api.moveToTrash(paths);
       if (res.deletedFiles > 0) {
-        const skipNote = res.skippedFiles > 0 ? ` (${res.skippedFiles} dilewati)` : "";
+        const skipNote =
+          res.skippedFiles > 0
+            ? en
+              ? ` (${res.skippedFiles} skipped)`
+              : ` (${res.skippedFiles} dilewati)`
+            : "";
         onToast(
           "success",
-          `${res.deletedFiles} file duplikat dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dihemat)${skipNote}.`
+          en
+            ? `${res.deletedFiles} duplicate files moved to Recycle Bin (${formatBytes(res.freedBytes)} saved)${skipNote}.`
+            : `${res.deletedFiles} file duplikat dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dihemat)${skipNote}.`
         );
         await handleScanDuplicates();
       } else {
         onToast(
           "error",
-          res.details[0] || "Tidak ada file yang berhasil dipindahkan ke Recycle Bin."
+          res.details[0] ||
+            (en
+              ? "No files could be moved to Recycle Bin."
+              : "Tidak ada file yang berhasil dipindahkan ke Recycle Bin.")
         );
       }
     } catch (e) {
@@ -309,11 +557,18 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       const res = await api.scanDevJunk(p);
       setDevResult(res);
       if (res.items.length === 0) {
-        onToast("info", "Tidak ditemukan folder build/dependency berat di direktori ini.");
+        onToast(
+          "info",
+          en
+            ? "No heavy build/dependency folders found in this directory."
+            : "Tidak ditemukan folder build/dependency berat di direktori ini."
+        );
       } else {
         onToast(
           "success",
-          `Ditemukan ${res.items.length} folder proyek (${formatBytes(res.totalBytes)}).`
+          en
+            ? `Found ${res.items.length} project folders (${formatBytes(res.totalBytes)}).`
+            : `Ditemukan ${res.items.length} folder proyek (${formatBytes(res.totalBytes)}).`
         );
       }
     } catch (e) {
@@ -329,23 +584,38 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
       .filter(([, checked]) => checked)
       .map(([p]) => p);
     if (paths.length === 0) {
-      onToast("info", "Pilih folder build/dependency yang ingin dipindahkan ke Recycle Bin.");
+      onToast(
+        "info",
+        en
+          ? "Select build/dependency folders to move to Recycle Bin."
+          : "Pilih folder build/dependency yang ingin dipindahkan ke Recycle Bin."
+      );
       return;
     }
     setTrashing(true);
     try {
       const res = await api.moveToTrash(paths);
       if (res.deletedFiles > 0) {
-        const skipNote = res.skippedFiles > 0 ? ` (${res.skippedFiles} dilewati)` : "";
+        const skipNote =
+          res.skippedFiles > 0
+            ? en
+              ? ` (${res.skippedFiles} skipped)`
+              : ` (${res.skippedFiles} dilewati)`
+            : "";
         onToast(
           "success",
-          `${res.deletedFiles} folder dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dibebaskan)${skipNote}.`
+          en
+            ? `${res.deletedFiles} folders moved to Recycle Bin (${formatBytes(res.freedBytes)} freed)${skipNote}.`
+            : `${res.deletedFiles} folder dipindahkan ke Recycle Bin (${formatBytes(res.freedBytes)} dibebaskan)${skipNote}.`
         );
         await handleScanDevJunk();
       } else {
         onToast(
           "error",
-          res.details[0] || "Tidak ada folder yang berhasil dipindahkan ke Recycle Bin."
+          res.details[0] ||
+            (en
+              ? "No folders could be moved to Recycle Bin."
+              : "Tidak ada folder yang berhasil dipindahkan ke Recycle Bin.")
         );
       }
     } catch (e) {
@@ -382,7 +652,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             Storage & Cleaning Pro
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Safe & Dev Cleaner, Visual Treemap, Duplicate Finder BLAKE3, Project Junk & Installed Apps
+            {en
+              ? "Safe & Dev Cleaner, Visual Treemap, BLAKE3 Duplicates, File Lock Hunter & Winget App Updater"
+              : "Safe & Dev Cleaner, Visual Treemap, Duplikat BLAKE3, Pemburu Pengunci File & Winget App Updater"}
           </p>
         </div>
 
@@ -391,8 +663,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             [
               { id: "cleaner", label: "Cleaner", icon: Sparkles },
               { id: "analyzer", label: "Treemap", icon: FolderSearch },
-              { id: "duplicates", label: "Duplikat", icon: Copy },
+              { id: "duplicates", label: en ? "Duplicates" : "Duplikat", icon: Copy },
               { id: "devjunk", label: "Dev Projects", icon: Code2 },
+              { id: "locks", label: en ? "File Lock" : "Pengunci File", icon: Lock },
               { id: "apps", label: "Installed Apps", icon: Package },
             ] as const
           ).map((t) => {
@@ -422,7 +695,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
           <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="text-xs text-slate-400">
-                Estimasi ruang yang dipilih untuk dibersihkan
+                {en
+                  ? "Estimated selected space to clean"
+                  : "Estimasi ruang yang dipilih untuk dibersihkan"}
               </div>
               <div className="text-2xl font-bold text-emerald-400 mt-1 tabular-nums">
                 {formatBytes(totalSelectedCleanBytes)}
@@ -430,12 +705,18 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             </div>
             <div className="flex items-center gap-2.5">
               <button
-                onClick={handleScanCleaner}
+                onClick={() => handleScanCleaner()}
                 disabled={scanningCleaner || cleaning}
                 className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-200 transition cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${scanningCleaner ? "animate-spin" : ""}`} />
-                {scanningCleaner ? "Memindai..." : "Scan Ulang"}
+                {scanningCleaner
+                  ? en
+                    ? "Scanning..."
+                    : "Memindai..."
+                  : en
+                  ? "Rescan"
+                  : "Scan Ulang"}
               </button>
               <button
                 onClick={handleRunClean}
@@ -451,7 +732,13 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                 ) : (
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
-                {cleaning ? "Membersihkan..." : "Bersihkan Sekarang"}
+                {cleaning
+                  ? en
+                    ? "Cleaning..."
+                    : "Membersihkan..."
+                  : en
+                  ? "Clean Now"
+                  : "Bersihkan Sekarang"}
               </button>
             </div>
           </div>
@@ -465,9 +752,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               }`}
             >
               <div className="font-semibold">
-                Hasil Pembersihan: {formatBytes(lastCleanResult.freedBytes)} dibebaskan (
-                {lastCleanResult.deletedFiles} file dihapus, {lastCleanResult.skippedFiles} sedang
-                dipakai/dilewati)
+                {en
+                  ? `Cleanup Result: ${formatBytes(lastCleanResult.freedBytes)} freed (${lastCleanResult.deletedFiles} files deleted, ${lastCleanResult.skippedFiles} in use/skipped)`
+                  : `Hasil Pembersihan: ${formatBytes(lastCleanResult.freedBytes)} dibebaskan (${lastCleanResult.deletedFiles} file dihapus, ${lastCleanResult.skippedFiles} sedang dipakai/dilewati)`}
               </div>
               {lastCleanResult.details.map((d, i) => (
                 <div
@@ -514,6 +801,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                               DEV
                             </span>
                           )}
+                          {!cat.requiresAdmin && cat.riskLevel === "Moderate" && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              {en ? "OPTIONAL" : "OPSIONAL"}
+                            </span>
+                          )}
                           {cat.requiresAdmin && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                               <ShieldAlert className="w-2.5 h-2.5" /> ADMIN
@@ -530,7 +822,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                         {formatBytes(cat.sizeBytes)}
                       </div>
                       <div className="text-[10px] text-slate-500">
-                        {cat.fileCount.toLocaleString()} item
+                        {cat.fileCount.toLocaleString()} {en ? "items" : "item"}
                       </div>
                     </div>
                   </div>
@@ -547,7 +839,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
           <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 flex flex-wrap items-center gap-2">
             <button
               onClick={goParentDir}
-              title="Naik ke folder induk"
+              title={en ? "Go to parent folder" : "Naik ke folder induk"}
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
             >
               <ArrowUp className="w-4 h-4" />
@@ -557,17 +849,20 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               value={analyzePath}
               onChange={(e) => setAnalyzePath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && !analyzing && handleAnalyze()}
-              placeholder="Contoh: C:\Users\Nama atau D:\"
+              placeholder={en ? "Example: C:\\Users\\Name or D:\\" : "Contoh: C:\\Users\\Nama atau D:\\"}
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
             <button
               onClick={async () => {
-                const picked = await api.pickFolder(analyzePath);
+                const picked = await api.pickFolder(
+                  analyzePath,
+                  en ? "Select Folder" : "Pilih Folder"
+                );
                 if (picked) handleAnalyze(picked);
               }}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
             >
-              Pilih Folder...
+              {en ? "Choose Folder..." : "Pilih Folder..."}
             </button>
             <button
               onClick={() => handleAnalyze()}
@@ -579,7 +874,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               ) : (
                 <FolderSearch className="w-3.5 h-3.5" />
               )}
-              {analyzing ? "Memindai..." : "Analisis"}
+              {analyzing ? (en ? "Scanning..." : "Memindai...") : en ? "Analyze" : "Analisis"}
             </button>
           </div>
 
@@ -587,27 +882,35 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">Total Ukuran</div>
+                  <div className="text-[11px] text-slate-400">
+                    {en ? "Total Size" : "Total Ukuran"}
+                  </div>
                   <div className="text-lg font-bold text-cyan-300 mt-0.5">
                     {formatBytes(analysis.totalBytes)}
                   </div>
                 </div>
                 <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">Jumlah File</div>
+                  <div className="text-[11px] text-slate-400">
+                    {en ? "Files" : "Jumlah File"}
+                  </div>
                   <div className="text-lg font-bold text-slate-100 mt-0.5">
                     {analysis.totalFiles.toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">Jumlah Folder</div>
+                  <div className="text-[11px] text-slate-400">
+                    {en ? "Folders" : "Jumlah Folder"}
+                  </div>
                   <div className="text-lg font-bold text-slate-100 mt-0.5">
                     {analysis.totalDirs.toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3.5">
-                  <div className="text-[11px] text-slate-400">Kecepatan Rust</div>
+                  <div className="text-[11px] text-slate-400">
+                    {en ? "Rust Scan Time" : "Kecepatan Rust"}
+                  </div>
                   <div className="text-lg font-bold text-emerald-400 mt-0.5">
-                    {formatDuration(analysis.elapsedMs)}
+                    {formatDuration(analysis.elapsedMs, language)}
                   </div>
                 </div>
               </div>
@@ -616,13 +919,14 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               <StorageTreemap
                 items={analysis.topChildren}
                 disabled={analyzing}
+                language={language}
                 onDrillDown={handleAnalyze}
               />
 
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                 <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
                   <h3 className="text-sm font-semibold text-slate-100 mb-3">
-                    Folder & Item Terbesar
+                    {en ? "Largest Folders & Items" : "Folder & Item Terbesar"}
                   </h3>
                   <div className="space-y-2 max-h-[380px] overflow-auto pr-1">
                     {analysis.topChildren.map((item) => (
@@ -659,7 +963,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                                   .openInExplorer(item.path)
                                   .catch((e) => onToast("error", String(e)))
                               }
-                              title="Buka di Explorer"
+                              title={en ? "Open in Explorer" : "Buka di Explorer"}
                               className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                             >
                               <FolderOpen className="w-3 h-3" />
@@ -684,7 +988,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
 
                 <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4">
                   <h3 className="text-sm font-semibold text-slate-100 mb-3">
-                    Top 50 File Terbesar
+                    {en ? "Top 50 Largest Files" : "Top 50 File Terbesar"}
                   </h3>
                   <div className="space-y-2 max-h-[380px] overflow-auto pr-1">
                     {analysis.largestFiles.map((f) => (
@@ -719,7 +1023,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                                 sizeBytes: f.sizeBytes,
                               })
                             }
-                            title="Pindah ke Recycle Bin"
+                            title={en ? "Move to Recycle Bin" : "Pindah ke Recycle Bin"}
                             className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-40 text-rose-400 border border-rose-500/20 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -744,7 +1048,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               value={dupPath}
               onChange={(e) => setDupPath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && !scanningDup && handleScanDuplicates()}
-              placeholder="Folder yang ingin dicek duplikatnya..."
+              placeholder={
+                en
+                  ? "Folder to scan for duplicates..."
+                  : "Folder yang ingin dicek duplikatnya..."
+              }
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
             <div className="flex items-center gap-1.5 text-xs text-slate-400">
@@ -760,12 +1068,15 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             </div>
             <button
               onClick={async () => {
-                const picked = await api.pickFolder(dupPath);
+                const picked = await api.pickFolder(
+                  dupPath,
+                  en ? "Select Folder" : "Pilih Folder"
+                );
                 if (picked) setDupPath(picked);
               }}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
             >
-              Pilih Folder...
+              {en ? "Choose Folder..." : "Pilih Folder..."}
             </button>
             <button
               onClick={handleScanDuplicates}
@@ -777,7 +1088,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              {scanningDup ? "Hashing BLAKE3..." : "Cari Duplikat"}
+              {scanningDup
+                ? "Hashing BLAKE3..."
+                : en
+                ? "Find Duplicates"
+                : "Cari Duplikat"}
             </button>
           </div>
 
@@ -785,9 +1100,13 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             <div className="space-y-3">
               <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-slate-300">
-                  Dipindai <strong>{dupResult.scannedFiles.toLocaleString()}</strong> file dalam{" "}
-                  <strong className="text-emerald-400">{formatDuration(dupResult.elapsedMs)}</strong>{" "}
-                  &middot; Potensi hemat:{" "}
+                  {en ? "Scanned" : "Dipindai"}{" "}
+                  <strong>{dupResult.scannedFiles.toLocaleString()}</strong>{" "}
+                  {en ? "files in" : "file dalam"}{" "}
+                  <strong className="text-emerald-400">
+                    {formatDuration(dupResult.elapsedMs, language)}
+                  </strong>{" "}
+                  &middot; {en ? "Potential savings:" : "Potensi hemat:"}{" "}
                   <strong className="text-amber-300">
                     {formatBytes(dupResult.totalWastedBytes)}
                   </strong>
@@ -798,7 +1117,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                       onClick={autoSelectDuplicateCopies}
                       className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
                     >
-                      Pilih Otomatis Salinan Ekstra
+                      {en ? "Auto-Select Extra Copies" : "Pilih Otomatis Salinan Ekstra"}
                     </button>
                     <button
                       disabled={trashing}
@@ -810,7 +1129,13 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                       ) : (
                         <Trash2 className="w-3.5 h-3.5" />
                       )}
-                      {trashing ? "Memindahkan..." : "Pindah ke Recycle Bin"}
+                      {trashing
+                        ? en
+                          ? "Moving..."
+                          : "Memindahkan..."
+                        : en
+                        ? "Move to Recycle Bin"
+                        : "Pindah ke Recycle Bin"}
                     </button>
                   </div>
                 )}
@@ -827,7 +1152,8 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                         BLAKE3: {grp.hash.slice(0, 16)}...
                       </span>
                       <span className="text-amber-300 font-semibold">
-                        {grp.files.length} file identik &middot; {formatBytes(grp.fileSize)} / file
+                        {grp.files.length} {en ? "identical files" : "file identik"} &middot;{" "}
+                        {formatBytes(grp.fileSize)} / file
                       </span>
                     </div>
                     <div className="space-y-1.5">
@@ -855,7 +1181,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                               </span>
                               {i === 0 && (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 shrink-0">
-                                  Utama
+                                  {en ? "Original" : "Utama"}
                                 </span>
                               )}
                             </label>
@@ -888,17 +1214,24 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               value={devPath}
               onChange={(e) => setDevPath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && !scanningDev && handleScanDevJunk()}
-              placeholder="Folder workspace coding (misal C:\Projects)..."
+              placeholder={
+                en
+                  ? "Coding workspace folder (e.g. C:\\Projects)..."
+                  : "Folder workspace coding (misal C:\\Projects)..."
+              }
               className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500/60"
             />
             <button
               onClick={async () => {
-                const picked = await api.pickFolder(devPath);
+                const picked = await api.pickFolder(
+                  devPath,
+                  en ? "Select Folder" : "Pilih Folder"
+                );
                 if (picked) handleScanDevJunk(picked);
               }}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
             >
-              Pilih Folder...
+              {en ? "Choose Folder..." : "Pilih Folder..."}
             </button>
             <button
               onClick={() => handleScanDevJunk()}
@@ -910,7 +1243,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
               ) : (
                 <Code2 className="w-3.5 h-3.5" />
               )}
-              {scanningDev ? "Memindai Proyek..." : "Scan Dev Junk"}
+              {scanningDev
+                ? en
+                  ? "Scanning Projects..."
+                  : "Memindai Proyek..."
+                : "Scan Dev Junk"}
             </button>
           </div>
 
@@ -918,11 +1255,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             <div className="space-y-3">
               <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="text-slate-300">
-                  Ditemukan <strong>{devResult.items.length}</strong> folder (
-                  <code>node_modules</code>, Rust <code>target</code>, <code>.venv</code>,{" "}
-                  <code>.next</code>) &middot; Total:{" "}
+                  {en ? "Found" : "Ditemukan"} <strong>{devResult.items.length}</strong>{" "}
+                  {en ? "folders" : "folder"} (<code>node_modules</code>, Rust <code>target</code>,{" "}
+                  <code>.venv</code>, <code>.next</code>) &middot; Total:{" "}
                   <strong className="text-amber-300">{formatBytes(devResult.totalBytes)}</strong> (
-                  {formatDuration(devResult.elapsedMs)})
+                  {formatDuration(devResult.elapsedMs, language)})
                 </div>
                 {devResult.items.length > 0 && (
                   <button
@@ -935,7 +1272,13 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" />
                     )}
-                    {trashing ? "Memindahkan..." : "Pindah Terpilih ke Recycle Bin"}
+                    {trashing
+                      ? en
+                        ? "Moving..."
+                        : "Memindahkan..."
+                      : en
+                      ? "Move Selected to Recycle Bin"
+                      : "Pindah Terpilih ke Recycle Bin"}
                   </button>
                 )}
               </div>
@@ -965,7 +1308,9 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                             {item.kind}
                           </span>
                           <span className="text-[10px] text-slate-500">
-                            diubah {item.modifiedDaysAgo} hari lalu
+                            {en
+                              ? `modified ${item.modifiedDaysAgo} days ago`
+                              : `diubah ${item.modifiedDaysAgo} hari lalu`}
                           </span>
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
@@ -994,7 +1339,221 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
         </div>
       )}
 
-      {/* SUBTAB 5: INSTALLED APPS MANAGER */}
+      {/* SUBTAB 5: FILE LOCK HUNTER (Win32 Restart Manager) */}
+      {subTab === "locks" && (
+        <div className="space-y-4">
+          <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-cyan-400" />
+                  {en
+                    ? "File Lock Hunter — Who is locking this file?"
+                    : "Pemburu Pengunci File — Siapa yang mengunci file ini?"}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {en
+                    ? "Detects which apps are blocking a file or folder from being deleted or moved using native Windows Restart Manager (< 5 ms)."
+                    : "Mendeteksi aplikasi yang membuat file atau folder gagal dihapus/dipindah via native Windows Restart Manager (< 5 ms)."}
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-[10px] font-semibold text-cyan-300">
+                Win32 Native &middot; Zero Bloat
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                type="text"
+                value={lockPath}
+                onChange={(e) => setLockPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleScanFileLocks();
+                }}
+                placeholder={
+                  en
+                    ? "Paste or pick a file / folder path (e.g. C:\\Users\\...\\locked.pdf)"
+                    : "Tempel atau pilih path file / folder (mis. C:\\Users\\...\\file.pdf)"
+                }
+                className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500/60"
+              />
+              <button
+                onClick={async () => {
+                  const picked = await api.pickFile(
+                    en ? "Select Locked File" : "Pilih File yang Terkunci"
+                  );
+                  if (picked) {
+                    setLockPath(picked);
+                    handleScanFileLocks(picked);
+                  }
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <File className="w-3.5 h-3.5" />
+                {en ? "Pick File" : "Pilih File"}
+              </button>
+              <button
+                onClick={async () => {
+                  const picked = await api.pickFolder(
+                    lockPath || undefined,
+                    en ? "Select Locked Folder" : "Pilih Folder yang Terkunci"
+                  );
+                  if (picked) {
+                    setLockPath(picked);
+                    handleScanFileLocks(picked);
+                  }
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                {en ? "Pick Folder" : "Pilih Folder"}
+              </button>
+              <button
+                onClick={() => handleScanFileLocks()}
+                disabled={scanningLocks}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                {scanningLocks ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                {scanningLocks
+                  ? en
+                    ? "Checking..."
+                    : "Memeriksa..."
+                  : en
+                  ? "Check Locks"
+                  : "Cek Pengunci"}
+              </button>
+            </div>
+          </div>
+
+          {lockReport && (
+            <div className="space-y-3">
+              <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-mono text-slate-200 truncate">{lockReport.targetPath}</div>
+                  <div className="text-[11px] text-slate-400">
+                    {en
+                      ? `Scanned ${lockReport.scannedFiles} file(s) in ${lockReport.elapsedMs} ms`
+                      : `Memindai ${lockReport.scannedFiles} file dalam ${lockReport.elapsedMs} ms`}
+                    {lockReport.truncated
+                      ? en
+                        ? " (first 256 files checked for speed)"
+                        : " (256 file pertama dicek demi kecepatan)"
+                      : ""}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() =>
+                      api
+                        .openInExplorer(lockReport.targetPath)
+                        .catch((e) => onToast("error", String(e)))
+                    }
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    {en ? "Open Path" : "Buka Lokasi"}
+                  </button>
+                  <button
+                    onClick={() => handleScanFileLocks(lockReport.targetPath)}
+                    disabled={scanningLocks}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${scanningLocks ? "animate-spin" : ""}`} />
+                    {en ? "Re-check" : "Cek Ulang"}
+                  </button>
+                </div>
+              </div>
+
+              {lockReport.lockers.length === 0 ? (
+                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/25 p-5 flex items-center gap-3">
+                  <Unlock className="w-6 h-6 text-emerald-400 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold text-emerald-300">
+                      {en ? "No Active File Locks Found" : "Tidak Ada Proses yang Mengunci"}
+                    </div>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      {en
+                        ? "This file or folder is currently free and can be moved, renamed, or deleted safely."
+                        : "File atau folder ini sedang bebas dan aman untuk dipindah, diubah nama, atau dihapus."}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {lockReport.lockers.map((proc) => (
+                    <div
+                      key={proc.pid}
+                      className="rounded-xl bg-slate-900/75 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-100">{proc.appName}</span>
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
+                            {proc.name} &middot; PID {proc.pid}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 text-[10px] font-semibold">
+                            {proc.appType}
+                          </span>
+                          {proc.isCritical && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold flex items-center gap-1">
+                              <ShieldAlert className="w-3 h-3" />
+                              {en ? "Protected System" : "Sistem Kritis"}
+                            </span>
+                          )}
+                        </div>
+                        {proc.exePath && (
+                          <div className="text-[11px] font-mono text-slate-500 truncate">
+                            {proc.exePath}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {proc.exePath && (
+                          <button
+                            onClick={() =>
+                              api
+                                .openInExplorer(proc.exePath)
+                                .catch((e) => onToast("error", String(e)))
+                            }
+                            title={en ? "Open executable location" : "Buka lokasi program"}
+                            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          disabled={proc.isCritical}
+                          onClick={() => setConfirmKillLocker(proc)}
+                          title={
+                            proc.isCritical
+                              ? en
+                                ? "Critical Windows system process cannot be terminated here"
+                                : "Proses sistem kritis Windows tidak boleh dihentikan dari sini"
+                              : en
+                              ? "Terminate this locking process"
+                              : "Tutup proses pengunci ini"
+                          }
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-35 text-rose-300 border border-rose-500/25 text-xs font-semibold cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          {en ? "Unlock (End Process)" : "Buka Kunci (Tutup)"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUBTAB 6: INSTALLED APPS MANAGER + 1-CLICK WINGET UPDATER */}
       {subTab === "apps" && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1004,10 +1563,32 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                 type="text"
                 value={appSearch}
                 onChange={(e) => setAppSearch(e.target.value)}
-                placeholder="Cari aplikasi terpasang atau penerbit..."
+                placeholder={
+                  en
+                    ? "Search installed apps or publisher..."
+                    : "Cari aplikasi terpasang atau penerbit..."
+                }
                 className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-cyan-500/60"
               />
             </div>
+            <button
+              onClick={handleCheckWingetUpdates}
+              disabled={checkingWinget || batchUpdatingWinget}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+            >
+              {checkingWinget ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              {checkingWinget
+                ? en
+                  ? "Checking Winget..."
+                  : "Mengecek Winget..."
+                : en
+                ? "Check Updates (Winget)"
+                : "Cek Update (Winget)"}
+            </button>
             <button
               onClick={loadInstalledApps}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 cursor-pointer"
@@ -1017,15 +1598,212 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             </button>
           </div>
 
+          {/* Winget Outdated Apps Panel (Lazy — appears after clicking Check Updates) */}
+          {wingetList && (
+            <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+              {!wingetList.wingetAvailable ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-2.5 text-amber-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">
+                        {en ? "Winget Not Found" : "Winget Belum Terpasang"}
+                      </div>
+                      <p className="text-slate-300 mt-0.5">{wingetList.message}</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() =>
+                      api
+                        .openExternalUrl("https://apps.microsoft.com/detail/9NBLGGH4NNS1")
+                        .catch((e) => onToast("error", String(e)))
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 font-semibold cursor-pointer"
+                  >
+                    {en ? "Get App Installer" : "Pasang App Installer"}
+                  </button>
+                </div>
+              ) : wingetList.apps.length === 0 ? (
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-emerald-300 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{wingetList.message}</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    winget {wingetList.wingetVersion} &middot; {formatDuration(wingetList.elapsedMs, language)}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                        <Download className="w-4 h-4 text-cyan-400" />
+                        {en
+                          ? `${wingetList.apps.length} App Updates Available`
+                          : `${wingetList.apps.length} Pembaruan Aplikasi Tersedia`}
+                        <span className="text-[10px] font-mono text-slate-500 font-normal">
+                          winget {wingetList.wingetVersion}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {en
+                          ? "Official silent updates via Windows Package Manager (Winget). Close apps before updating them."
+                          : "Update resmi otomatis lewat Windows Package Manager (Winget). Tutup aplikasi terkait sebelum update."}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        disabled={
+                          batchUpdatingWinget ||
+                          !!updatingWingetId ||
+                          wingetList.apps.every((a) => !!wingetStatusMap[a.id]?.ok)
+                        }
+                        onClick={() => {
+                          const pending = wingetList.apps.filter((a) => !wingetStatusMap[a.id]?.ok);
+                          const allPendingChecked =
+                            pending.length > 0 && pending.every((a) => selectedWingetIds[a.id]);
+                          const next: Record<string, boolean> = {};
+                          wingetList.apps.forEach((a) => {
+                            next[a.id] = !allPendingChecked && !wingetStatusMap[a.id]?.ok;
+                          });
+                          setSelectedWingetIds(next);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-medium text-slate-200 cursor-pointer"
+                      >
+                        {(() => {
+                          const pending = wingetList.apps.filter((a) => !wingetStatusMap[a.id]?.ok);
+                          const allPendingChecked =
+                            pending.length > 0 && pending.every((a) => selectedWingetIds[a.id]);
+                          return allPendingChecked
+                            ? en
+                              ? "Unselect All"
+                              : "Batal Pilih"
+                            : en
+                            ? "Select All"
+                            : "Pilih Semua";
+                        })()}
+                      </button>
+                      <button
+                        disabled={batchUpdatingWinget || !!updatingWingetId}
+                        onClick={handleUpgradeSelectedWinget}
+                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold cursor-pointer"
+                      >
+                        {batchUpdatingWinget ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {batchUpdatingWinget
+                          ? en
+                            ? `Updating ${updatingWingetId ?? ""}...`
+                            : `Memperbarui ${updatingWingetId ?? ""}...`
+                          : en
+                          ? `Update Selected (${
+                              wingetList.apps.filter(
+                                (a) => selectedWingetIds[a.id] && !wingetStatusMap[a.id]?.ok
+                              ).length
+                            })`
+                          : `Update Terpilih (${
+                              wingetList.apps.filter(
+                                (a) => selectedWingetIds[a.id] && !wingetStatusMap[a.id]?.ok
+                              ).length
+                            })`}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-[280px] overflow-auto pr-1">
+                    {wingetList.apps.map((pkg) => {
+                      const status = wingetStatusMap[pkg.id];
+                      const isUpdating = updatingWingetId === pkg.id;
+                      return (
+                        <div
+                          key={pkg.id}
+                          className="rounded-xl bg-slate-950/70 border border-slate-800/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                        >
+                          <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={batchUpdatingWinget || !!status?.ok}
+                              checked={!!selectedWingetIds[pkg.id] && !status?.ok}
+                              onChange={(e) =>
+                                setSelectedWingetIds((prev) => ({
+                                  ...prev,
+                                  [pkg.id]: e.target.checked,
+                                }))
+                              }
+                              className="accent-emerald-500"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-100 truncate">
+                                {pkg.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 truncate">
+                                {pkg.id} &middot; {pkg.source}
+                              </div>
+                              {status && (
+                                <div
+                                  className={`text-[10px] mt-0.5 ${
+                                    status.ok ? "text-emerald-400" : "text-rose-400"
+                                  }`}
+                                >
+                                  {status.message}
+                                </div>
+                              )}
+                            </div>
+                          </label>
+
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className="font-mono text-[11px] text-slate-400">
+                              {pkg.installedVersion}{" "}
+                              <span className="text-cyan-400 font-bold">&rarr;</span>{" "}
+                              <span className="text-emerald-300 font-semibold">
+                                {pkg.availableVersion}
+                              </span>
+                            </span>
+                            {status?.ok ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {en ? "Updated" : "Selesai"}
+                              </span>
+                            ) : (
+                              <button
+                                disabled={batchUpdatingWinget || !!updatingWingetId}
+                                onClick={() => handleUpgradeSingleWinget(pkg.id, pkg.name)}
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40 text-cyan-300 border border-cyan-500/25 text-[11px] font-semibold cursor-pointer"
+                              >
+                                {isUpdating ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                {isUpdating
+                                  ? en
+                                    ? "Updating..."
+                                    : "Proses..."
+                                  : "Update"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="rounded-2xl bg-slate-900/75 border border-slate-800/80 overflow-hidden">
             <div className="overflow-auto max-h-[520px]">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 bg-slate-950 border-b border-slate-800 text-slate-400 text-[11px] uppercase">
                   <tr>
-                    <th className="py-3 px-4">Aplikasi</th>
-                    <th className="py-3 px-3">Versi</th>
-                    <th className="py-3 px-3 text-right">Estimasi Ukuran</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
+                    <th className="py-3 px-4">{en ? "Application" : "Aplikasi"}</th>
+                    <th className="py-3 px-3">{en ? "Version" : "Versi"}</th>
+                    <th className="py-3 px-3 text-right">{en ? "Est. Size" : "Estimasi Ukuran"}</th>
+                    <th className="py-3 px-4 text-right">{en ? "Action" : "Aksi"}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -1053,7 +1831,7 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                                   .openInExplorer(app.installLocation)
                                   .catch((e) => onToast("error", String(e)))
                               }
-                              title="Buka folder instalasi"
+                              title={en ? "Open installation folder" : "Buka folder instalasi"}
                               className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                             >
                               <FolderOpen className="w-3.5 h-3.5" />
@@ -1071,7 +1849,11 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                             }}
                             className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 text-rose-400 border border-rose-500/20 text-[11px] font-semibold cursor-pointer"
                           >
-                            {uninstallingApp === app.name ? "Membuka..." : "Uninstall"}
+                            {uninstallingApp === app.name
+                              ? en
+                                ? "Opening..."
+                                : "Membuka..."
+                              : "Uninstall"}
                           </button>
                         </div>
                       </td>
@@ -1079,6 +1861,67 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Terminate Locking Process Modal */}
+      {confirmKillLocker && (
+        <div
+          onClick={() => !killingLocker && setConfirmKillLocker(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
+          >
+            <h3 className="text-base font-bold text-slate-50 flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-amber-400" />
+              {en ? "End Locking Process?" : "Tutup Proses Pengunci?"}
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {en ? (
+                <>
+                  Process <strong className="text-slate-100">{confirmKillLocker.appName}</strong> (
+                  <code className="text-cyan-300">PID {confirmKillLocker.pid}</code>) will be closed
+                  so the file lock is released. Make sure any unsaved work in that app is saved.
+                </>
+              ) : (
+                <>
+                  Proses <strong className="text-slate-100">{confirmKillLocker.appName}</strong> (
+                  <code className="text-cyan-300">PID {confirmKillLocker.pid}</code>) akan ditutup
+                  agar kunci file terlepas. Pastikan pekerjaan penting di aplikasi tersebut sudah
+                  disimpan.
+                </>
+              )}
+            </p>
+            {confirmKillLocker.exePath && (
+              <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
+                {confirmKillLocker.exePath}
+              </div>
+            )}
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                disabled={killingLocker}
+                onClick={() => setConfirmKillLocker(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                {en ? "Cancel" : "Batal"}
+              </button>
+              <button
+                disabled={killingLocker}
+                onClick={() => handleKillLockerProcess(confirmKillLocker)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+              >
+                {killingLocker
+                  ? en
+                    ? "Closing..."
+                    : "Menutup..."
+                  : en
+                  ? "End Process & Unlock"
+                  : "Tutup Proses & Buka Kunci"}
+              </button>
             </div>
           </div>
         </div>
@@ -1094,11 +1937,27 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
           >
-            <h3 className="text-base font-bold text-slate-50">Pindahkan File ke Recycle Bin?</h3>
+            <h3 className="text-base font-bold text-slate-50">
+              {en ? "Move File to Recycle Bin?" : "Pindahkan File ke Recycle Bin?"}
+            </h3>
             <p className="text-xs text-slate-400 leading-relaxed">
-              File <strong className="text-slate-100">{confirmTrashFile.name}</strong> (
-              <strong className="text-amber-300">{formatBytes(confirmTrashFile.sizeBytes)}</strong>)
-              akan dipindahkan ke Windows Recycle Bin (masih bisa dipulihkan jika perlu).
+              {en ? (
+                <>
+                  File <strong className="text-slate-100">{confirmTrashFile.name}</strong> (
+                  <strong className="text-amber-300">
+                    {formatBytes(confirmTrashFile.sizeBytes)}
+                  </strong>
+                  ) will be moved to the Windows Recycle Bin (can still be restored if needed).
+                </>
+              ) : (
+                <>
+                  File <strong className="text-slate-100">{confirmTrashFile.name}</strong> (
+                  <strong className="text-amber-300">
+                    {formatBytes(confirmTrashFile.sizeBytes)}
+                  </strong>
+                  ) akan dipindahkan ke Windows Recycle Bin (masih bisa dipulihkan jika perlu).
+                </>
+              )}
             </p>
             <div className="font-mono text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded-lg p-2.5 break-all">
               {confirmTrashFile.path}
@@ -1109,14 +1968,20 @@ export const StoragePage: React.FC<StoragePageProps> = ({ onToast }) => {
                 onClick={() => setConfirmTrashFile(null)}
                 className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
               >
-                Batal
+                {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={trashing}
                 onClick={() => handleTrashSingleFile(confirmTrashFile.path)}
                 className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >
-                {trashing ? "Memindahkan..." : "Pindah ke Recycle Bin"}
+                {trashing
+                  ? en
+                    ? "Moving..."
+                    : "Memindahkan..."
+                  : en
+                  ? "Move to Recycle Bin"
+                  : "Pindah ke Recycle Bin"}
               </button>
             </div>
           </div>

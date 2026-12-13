@@ -306,6 +306,12 @@ export interface BatteryHealthReport {
   healthPercent: number | null;
   cycleCount: number | null;
   powerPlan: string;
+  dischargeRateMw?: number | null;
+  chargeRateMw?: number | null;
+  voltageMv?: number | null;
+  remainingCapacityMwh?: number | null;
+  powerWatts?: number | null;
+  drainLevel?: "eco" | "normal" | "heavy" | "charging" | "ac" | string;
 }
 
 export interface ActionResponse {
@@ -342,6 +348,14 @@ export interface UpdateCheckResult {
   hasUpdate: boolean;
   releaseUrl: string;
   message: string;
+}
+
+export interface GithubCommunityStats {
+  totalDownloads: number;
+  latestReleaseDownloads: number;
+  latestTag: string;
+  releasesCount: number;
+  stars: number;
 }
 
 export interface RamTrimResult {
@@ -407,4 +421,139 @@ export interface ToastMessage {
   id: number;
   type: "success" | "error" | "info";
   text: string;
+}
+
+export interface DiagnosticFinding {
+  id: string;
+  severity: "critical" | "warning" | "ok";
+  category: "cpu" | "thermal" | "ram" | "disk" | "startup";
+  title: string;
+  explanation: string;
+  actionId: string | null;
+  actionLabel: string | null;
+  actionTarget: string | null;
+}
+
+export interface DiagnosticReport {
+  healthScore: number;
+  verdict: string;
+  summary: string;
+  cpuUsage: number;
+  ramPercent: number;
+  maxTempC: number | null;
+  diskIoMbps: number;
+  generatedAt: string;
+  findings: DiagnosticFinding[];
+}
+
+export interface AutoBoosterRule {
+  id: string;
+  label: string;
+  exeName: string;
+  category: "game" | "work" | "custom";
+  enabled: boolean;
+}
+
+export interface AutoBoosterConfig {
+  enabled: boolean;
+  autoHighPerformance: boolean;
+  autoTrimRam: boolean;
+  autoShowHud: boolean;
+  muteAlerts: boolean;
+  rules: AutoBoosterRule[];
+}
+
+export interface FileLockerProcess {
+  pid: number;
+  name: string;
+  appName: string;
+  serviceName: string;
+  appType: string;
+  exePath: string;
+  isCritical: boolean;
+  restartable: boolean;
+}
+
+export interface FileLockReport {
+  targetPath: string;
+  isDir: boolean;
+  scannedFiles: number;
+  truncated: boolean;
+  elapsedMs: number;
+  lockers: FileLockerProcess[];
+}
+
+export interface WingetOutdatedApp {
+  name: string;
+  id: string;
+  installedVersion: string;
+  availableVersion: string;
+  source: string;
+}
+
+export interface WingetUpgradeList {
+  wingetAvailable: boolean;
+  wingetVersion: string;
+  elapsedMs: number;
+  message: string;
+  apps: WingetOutdatedApp[];
+}
+
+export interface HostsEntry {
+  lineNumber: number;
+  ip: string;
+  domains: string[];
+  classification: "local" | "adblock" | "suspicious" | string;
+  reason: string;
+}
+
+export interface HostsReport {
+  hostsPath: string;
+  totalEntries: number;
+  localCount: number;
+  adblockCount: number;
+  suspiciousCount: number;
+  isAdmin: boolean;
+  entries: HostsEntry[];
+}
+
+export interface DnsPresetBenchmark {
+  id: string;
+  name: string;
+  tagline: string;
+  primary: string;
+  secondary: string;
+  latencyMs: number | null;
+  isFastest: boolean;
+}
+
+export interface NetworkAdapterDns {
+  alias: string;
+  description: string;
+  currentDns: string[];
+  activePresetId: string;
+}
+
+export interface DnsStatusReport {
+  isAdmin: boolean;
+  elapsedMs: number;
+  adapters: NetworkAdapterDns[];
+  presets: DnsPresetBenchmark[];
+}
+
+export interface WakeLockEntry {
+  category: string;
+  callerType: string;
+  name: string;
+  path: string;
+  reason: string;
+}
+
+export interface WakeLockReport {
+  isAdmin: boolean;
+  requiresAdmin: boolean;
+  activeCount: number;
+  elapsedMs: number;
+  message: string;
+  entries: WakeLockEntry[];
 }

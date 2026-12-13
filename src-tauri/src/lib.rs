@@ -1,6 +1,10 @@
+mod diagnostics;
+mod file_lock;
 mod history;
+mod i18n;
 mod models;
 mod monitor;
+mod network_shield;
 mod security;
 mod storage;
 mod tools;
@@ -9,11 +13,13 @@ mod win_telemetry;
 
 use models::{
     ActionResponse, AppBandwidthEntry, BatteryHealthReport, CleanResult, CleanerCategory,
-    DevJunkScanResult, DiskHealthInfo, DuplicateScanResult, FileSecurityReport, FirewallRuleItem,
-    HardwareSpec, HistoryPoint, InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics,
-    PowerPlanInfo, PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamTrimResult,
-    ScheduledTaskItem, SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess,
-    SystemEventItem, SystemSnapshot, UpdateCheckResult,
+    DevJunkScanResult, DiagnosticReport, DiskHealthInfo, DnsStatusReport, DuplicateScanResult,
+    FileLockReport, FileSecurityReport, FirewallRuleItem, GithubCommunityStats, HardwareSpec,
+    HistoryPoint, HostsReport,
+    InstalledApp, LanDevice, NetworkConnection, NetworkDiagnostics, PowerPlanInfo,
+    PrivacyAccessEntry, PrivacyTweakItem, ProcessEntry, RamTrimResult, ScheduledTaskItem,
+    SecurityAuditReport, StartupItem, StorageAnalysis, SuspiciousProcess, SystemEventItem,
+    SystemSnapshot, UpdateCheckResult, WakeLockReport, WingetUpgradeList,
 };
 use monitor::{MonitorState, TrayLiveMetric};
 use std::sync::{
@@ -23,10 +29,46 @@ use std::sync::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
+
+struct TrayMenuItems {
+    show: MenuItem<Wry>,
+    tray_temp: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+}
+
+struct TrayMenuState {
+    items: Mutex<Option<TrayMenuItems>>,
+}
+
+impl TrayMenuState {
+    fn new() -> Self {
+        Self {
+            items: Mutex::new(None),
+        }
+    }
+
+    fn apply_language(&self, en: bool) {
+        if let Ok(guard) = self.items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.show.set_text(if en {
+                    "Open MyDevice (Ctrl+Shift+M)"
+                } else {
+                    "Buka MyDevice (Ctrl+Shift+M)"
+                });
+                let _ = items.tray_temp.set_text(if en {
+                    "Toggle Taskbar Temp (Core Temp)"
+                } else {
+                    "Toggle Suhu di Taskbar (Core Temp)"
+                });
+                let _ = items.quit.set_text(if en { "Quit" } else { "Keluar" });
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayIconRenderKey {
@@ -483,6 +525,70 @@ async fn move_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
 }
 
 #[tauri::command]
+async fn find_file_locks(path: String) -> Result<FileLockReport, String> {
+    tauri::async_runtime::spawn_blocking(move || file_lock::find_file_locks(&path))
+        .await
+        .map_err(|e| format!("Gagal mendeteksi pengunci file: {e}"))?
+}
+
+#[tauri::command]
+async fn check_winget_updates() -> Result<WingetUpgradeList, String> {
+    tauri::async_runtime::spawn_blocking(storage::check_winget_updates)
+        .await
+        .map_err(|e| format!("Gagal memeriksa pembaruan Winget: {e}"))
+}
+
+#[tauri::command]
+async fn upgrade_winget_app(package_id: String) -> Result<ActionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || storage::upgrade_winget_app(&package_id))
+        .await
+        .map_err(|e| format!("Gagal memperbarui aplikasi via Winget: {e}"))?
+}
+
+#[tauri::command]
+async fn inspect_hosts_file() -> Result<HostsReport, String> {
+    tauri::async_runtime::spawn_blocking(network_shield::inspect_hosts_file)
+        .await
+        .map_err(|e| format!("Gagal memeriksa file hosts: {e}"))?
+}
+
+#[tauri::command]
+async fn clean_suspicious_hosts() -> Result<ActionResponse, String> {
+    tauri::async_runtime::spawn_blocking(network_shield::clean_suspicious_hosts)
+        .await
+        .map_err(|e| format!("Gagal membersihkan file hosts: {e}"))?
+}
+
+#[tauri::command]
+async fn get_dns_status(run_benchmark: Option<bool>) -> Result<DnsStatusReport, String> {
+    let bench = run_benchmark.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        network_shield::get_dns_status_and_benchmark(bench)
+    })
+    .await
+    .map_err(|e| format!("Gagal memeriksa DNS: {e}"))
+}
+
+#[tauri::command]
+async fn apply_dns_preset(
+    interface_alias: String,
+    preset_id: String,
+) -> Result<ActionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        network_shield::apply_dns_preset(&interface_alias, &preset_id)
+    })
+    .await
+    .map_err(|e| format!("Gagal mengubah DNS: {e}"))?
+}
+
+#[tauri::command]
+async fn get_wake_locks() -> Result<WakeLockReport, String> {
+    tauri::async_runtime::spawn_blocking(tools::get_wake_locks)
+        .await
+        .map_err(|e| format!("Gagal memeriksa wake-lock: {e}"))
+}
+
+#[tauri::command]
 async fn run_security_audit() -> Result<SecurityAuditReport, String> {
     tauri::async_runtime::spawn_blocking(security::run_security_audit)
         .await
@@ -617,6 +723,11 @@ async fn check_github_updates() -> Result<UpdateCheckResult, String> {
 }
 
 #[tauri::command]
+async fn get_github_community_stats() -> Result<GithubCommunityStats, String> {
+    tools::get_github_community_stats().await
+}
+
+#[tauri::command]
 async fn get_hardware_spec() -> Result<HardwareSpec, String> {
     tauri::async_runtime::spawn_blocking(tools::get_hardware_spec)
         .await
@@ -731,13 +842,52 @@ fn show_main_window(app: AppHandle) {
 }
 
 #[tauri::command]
+async fn run_quick_diagnostics(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+) -> Result<DiagnosticReport, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || diagnostics::run_quick_diagnostics(&st))
+        .await
+        .map_err(|e| format!("Gagal menjalankan diagnosa: {e}"))?
+}
+
+#[tauri::command]
+async fn find_running_matching_app(
+    state: State<'_, Arc<Mutex<MonitorState>>>,
+    exe_names: Vec<String>,
+) -> Result<Option<String>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || monitor::find_running_matching_app(&st, &exe_names))
+        .await
+        .map_err(|e| format!("Gagal memeriksa proses Auto-Booster: {e}"))?
+}
+
+#[tauri::command]
+fn set_app_language(
+    app: AppHandle,
+    tray_menu: State<'_, Arc<TrayMenuState>>,
+    language: String,
+) -> bool {
+    let en = i18n::set_language(&language);
+    tray_menu.apply_language(en);
+    let _ = app.emit("mydevice://language-changed", if en { "en" } else { "id" });
+    en
+}
+
+#[tauri::command]
 fn send_desktop_notification(app: AppHandle, title: String, body: String) -> Result<(), String> {
     app.notification()
         .builder()
         .title(&title)
         .body(&body)
         .show()
-        .map_err(|e| format!("Notifikasi gagal: {e}"))
+        .map_err(|e| {
+            if i18n::is_en() {
+                format!("Notification failed: {e}")
+            } else {
+                format!("Notifikasi gagal: {e}")
+            }
+        })
 }
 
 fn wait_for_previous_instance_if_requested() {
@@ -786,6 +936,7 @@ pub fn run() {
         )
         .manage(Arc::new(Mutex::new(MonitorState::new())))
         .manage(Arc::new(TrayTempState::new(true)))
+        .manage(Arc::new(TrayMenuState::new()))
         .setup(move |app| {
             // Register Ctrl+Shift+M globally (ignore if already bound by another app)
             let _ = app.global_shortcut().register(toggle_shortcut);
@@ -802,19 +953,32 @@ pub fn run() {
                 attach_main_window_handlers(&win);
             }
 
-            let show_i = MenuItem::with_id(app, "show", "Buka MyDevice (Ctrl+Shift+M)", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(
+                app,
+                "show",
+                i18n::tr("Buka MyDevice (Ctrl+Shift+M)", "Open MyDevice (Ctrl+Shift+M)"),
+                true,
+                None::<&str>,
+            )?;
             let widget_i = MenuItem::with_id(app, "widget", "Toggle Mini HUD Widget", true, None::<&str>)?;
             let tray_temp_i = MenuItem::with_id(
                 app,
                 "toggle_tray_temp",
-                "Toggle Suhu di Taskbar (Core Temp)",
+                i18n::tr("Toggle Suhu di Taskbar (Core Temp)", "Toggle Taskbar Temp (Core Temp)"),
                 true,
                 None::<&str>,
             )?;
             let balanced_i = MenuItem::with_id(app, "plan_balanced", "Power: Balanced", true, None::<&str>)?;
             let saver_i = MenuItem::with_id(app, "plan_saver", "Power: Power Saver", true, None::<&str>)?;
             let high_i = MenuItem::with_id(app, "plan_high", "Power: High Performance", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", i18n::tr("Keluar", "Quit"), true, None::<&str>)?;
+            if let Ok(mut guard) = app.state::<Arc<TrayMenuState>>().items.lock() {
+                *guard = Some(TrayMenuItems {
+                    show: show_i.clone(),
+                    tray_temp: tray_temp_i.clone(),
+                    quit: quit_i.clone(),
+                });
+            }
             let menu = Menu::with_items(
                 app,
                 &[
@@ -856,18 +1020,45 @@ pub fn run() {
                         });
                     }
                     "plan_balanced" => {
-                        std::thread::spawn(|| {
-                            let _ = tools::set_power_plan("381b4222-f694-41f0-9685-ff5bb260df2e");
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            if tools::set_power_plan("381b4222-f694-41f0-9685-ff5bb260df2e").is_err() {
+                                let _ = handle.notification().builder()
+                                    .title("MyDevice Power Plan")
+                                    .body(i18n::tr(
+                                        "Power Plan Balanced tidak tersedia di perangkat ini.",
+                                        "Balanced Power Plan is not available on this device.",
+                                    ))
+                                    .show();
+                            }
                         });
                     }
                     "plan_saver" => {
-                        std::thread::spawn(|| {
-                            let _ = tools::set_power_plan("a1841308-3541-4fab-bc81-f71556f20b4a");
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            if tools::set_power_plan("a1841308-3541-4fab-bc81-f71556f20b4a").is_err() {
+                                let _ = handle.notification().builder()
+                                    .title("MyDevice Power Plan")
+                                    .body(i18n::tr(
+                                        "Power Saver tidak tersedia pada laptop Modern Standby ini.",
+                                        "Power Saver plan is not available on this Modern Standby device.",
+                                    ))
+                                    .show();
+                            }
                         });
                     }
                     "plan_high" => {
-                        std::thread::spawn(|| {
-                            let _ = tools::set_power_plan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            if tools::set_power_plan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c").is_err() {
+                                let _ = handle.notification().builder()
+                                    .title("MyDevice Power Plan")
+                                    .body(i18n::tr(
+                                        "High Performance tidak tersedia pada laptop Modern Standby ini.",
+                                        "High Performance plan is not available on this Modern Standby device.",
+                                    ))
+                                    .show();
+                            }
                         });
                     }
                     "quit" => {
@@ -949,6 +1140,7 @@ pub fn run() {
             set_privacy_tweak,
             restore_privacy_defaults,
             check_github_updates,
+            get_github_community_stats,
             get_hardware_spec,
             get_disk_health,
             get_power_plans,
@@ -965,7 +1157,18 @@ pub fn run() {
             set_widget_visible,
             is_widget_visible,
             show_main_window,
-            send_desktop_notification
+            send_desktop_notification,
+            set_app_language,
+            run_quick_diagnostics,
+            find_running_matching_app,
+            find_file_locks,
+            check_winget_updates,
+            upgrade_winget_app,
+            inspect_hosts_file,
+            clean_suspicious_hosts,
+            get_dns_status,
+            apply_dns_preset,
+            get_wake_locks
         ])
         .run(tauri::generate_context!())
         .expect("error while running MyDevice application");

@@ -1,6 +1,8 @@
+use crate::i18n::{is_en, tr};
 use crate::models::{
-    CleanResult, CleanerCategory, DevJunkItem, DevJunkScanResult, DuplicateGroup,
-    DuplicateScanResult, InstalledApp, StorageAnalysis, StorageEntry,
+    ActionResponse, CleanResult, CleanerCategory, DevJunkItem, DevJunkScanResult, DuplicateGroup,
+    DuplicateScanResult, InstalledApp, StorageAnalysis, StorageEntry, WingetOutdatedApp,
+    WingetUpgradeList,
 };
 use crate::win_telemetry::{
     empty_recycle_bin_native, is_process_elevated_native, query_recycle_bin_native,
@@ -58,6 +60,8 @@ fn collect_chromium_profile_caches(user_data_dir: &Path, out: &mut Vec<PathBuf>)
     }
 }
 
+const TEMP_GRACE_PERIOD_SECS: u64 = 86_400; // 24 hours: never delete fresh temp files of active apps/installers
+
 struct CleanerTargetDef {
     id: &'static str,
     name: &'static str,
@@ -67,6 +71,7 @@ struct CleanerTargetDef {
     risk_level: &'static str,
     group: &'static str,
     is_recycle_bin: bool,
+    min_age_secs: u64,
 }
 
 fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
@@ -80,25 +85,33 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
     if !temp_dir.is_empty() {
         targets.push(CleanerTargetDef {
             id: "user_temp",
-            name: "User Temporary Files",
-            description: "File sementara aplikasi di %TEMP% yang aman dibersihkan.",
+            name: "User Temporary Files (> 24h)",
+            description: tr(
+                "File sementara di %TEMP% yang berusia > 24 jam (file aktif aplikasi & installer tetap aman).",
+                "Temporary files in %TEMP% older than 24 hours (active app & installer files are preserved).",
+            ),
             paths: vec![PathBuf::from(&temp_dir)],
             requires_admin: false,
             risk_level: "Safe",
             group: "system",
             is_recycle_bin: false,
+            min_age_secs: TEMP_GRACE_PERIOD_SECS,
         });
     }
 
     targets.push(CleanerTargetDef {
         id: "recycle_bin",
         name: "Windows Recycle Bin",
-        description: "File yang sudah dibuang ke Recycle Bin di semua drive.",
+        description: tr(
+            "File yang sudah dibuang ke Recycle Bin di semua drive (centang manual untuk hapus permanen).",
+            "Files already moved to the Recycle Bin across all drives (opt-in for permanent removal).",
+        ),
         paths: vec![],
         requires_admin: false,
         risk_level: "Safe",
         group: "system",
         is_recycle_bin: true,
+        min_age_secs: 0,
     });
 
     // Browser Cache (ONLY cache folders across Default & Profile * — NEVER cookies, sessions, or passwords)
@@ -124,33 +137,64 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
     targets.push(CleanerTargetDef {
         id: "browser_cache",
         name: "Browser Cache (Chrome / Edge / Brave / Firefox)",
-        description: "Hanya membersihkan cache gambar & skrip. Login, cookies, dan bookmark tetap aman.",
+        description: tr(
+            "Hanya membersihkan cache gambar & skrip. Login, cookies, dan bookmark tetap aman.",
+            "Only clears image & script caches. Logins, cookies, and bookmarks stay untouched.",
+        ),
         paths: browser_caches,
         requires_admin: false,
         risk_level: "Safe",
         group: "system",
         is_recycle_bin: false,
+        min_age_secs: 0,
     });
 
-    // Crash Dumps & DirectX Shader Cache
-    let mut dump_paths = Vec::new();
+    // Crash Dumps (Safe — separated from GPU Shader Cache so running GPU/Steam apps never get corrupted)
+    let mut crash_dump_paths = Vec::new();
     if !local_app_data.is_empty() {
-        for rel in ["CrashDumps", "D3DSCache", "NVIDIA\\DXCache", "AMD\\DxCache"] {
-            let p = Path::new(&local_app_data).join(rel);
-            if p.exists() {
-                dump_paths.push(p);
-            }
+        let p = Path::new(&local_app_data).join("CrashDumps");
+        if p.exists() {
+            crash_dump_paths.push(p);
         }
     }
     targets.push(CleanerTargetDef {
         id: "app_dumps_cache",
-        name: "Crash Dumps & Shader Cache",
-        description: "File crash dump aplikasi dan cache shader grafis DirectX/GPU.",
-        paths: dump_paths,
+        name: "Application Crash Dumps",
+        description: tr(
+            "File laporan crash (.dmp) aplikasi yang sudah tidak diperlukan.",
+            "Old application crash dump (.dmp) files that are safe to remove.",
+        ),
+        paths: crash_dump_paths,
         requires_admin: false,
         risk_level: "Safe",
         group: "system",
         is_recycle_bin: false,
+        min_age_secs: 0,
+    });
+
+    // DirectX / NVIDIA / AMD GPU Shader Cache (Opt-in Moderate — NEVER auto-checked by default!)
+    let mut shader_paths = Vec::new();
+    if !local_app_data.is_empty() {
+        for rel in ["D3DSCache", "NVIDIA\\DXCache", "AMD\\DxCache"] {
+            let p = Path::new(&local_app_data).join(rel);
+            if p.exists() {
+                shader_paths.push(p);
+            }
+        }
+    }
+    targets.push(CleanerTargetDef {
+        id: "gpu_shader_cache",
+        name: "GPU Shader Cache (DirectX / NVIDIA / AMD)",
+        description: tr(
+            "Cache shader grafis GPU. Tutup Steam, game & browser dulu sebelum membersihkan (opsional).",
+            "GPU graphics shader cache. Close Steam, games & browsers before cleaning (optional).",
+        ),
+        paths: shader_paths,
+        requires_admin: false,
+        risk_level: "Moderate",
+        group: "system",
+        is_recycle_bin: false,
+        min_age_secs: 0,
     });
 
     // Developer: Node / JS Package Caches (npm, pnpm, yarn, bun)
@@ -172,12 +216,16 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
     targets.push(CleanerTargetDef {
         id: "dev_js_cache",
         name: "Developer JS Cache (npm / pnpm / Yarn)",
-        description: "Cache unduhan paket JavaScript/Node.js (akan otomatis diunduh ulang bila perlu).",
+        description: tr(
+            "Cache unduhan paket JavaScript/Node.js (akan otomatis diunduh ulang bila perlu).",
+            "JavaScript/Node.js package download caches (automatically re-downloaded if needed).",
+        ),
         paths: js_caches,
         requires_admin: false,
         risk_level: "Safe",
         group: "developer",
         is_recycle_bin: false,
+        min_age_secs: 0,
     });
 
     // Developer: Python / Rust / Java Caches (pip, uv, cargo registry cache, gradle)
@@ -205,27 +253,35 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
     targets.push(CleanerTargetDef {
         id: "dev_lang_cache",
         name: "Developer Toolchain Cache (Cargo / Pip / uv / Gradle)",
-        description: "Cache arsip library Rust, Python, dan Java yang menumpuk di profil pengguna.",
+        description: tr(
+            "Cache arsip library Rust, Python, dan Java yang menumpuk di profil pengguna.",
+            "Accumulated Rust, Python, and Java library archive caches in your user profile.",
+        ),
         paths: dev_other,
         requires_admin: false,
         risk_level: "Safe",
         group: "developer",
         is_recycle_bin: false,
+        min_age_secs: 0,
     });
 
-    // Windows Temp (Admin)
+    // Windows Temp (Admin, > 24h grace period)
     let sys_root = resolve_system_root();
     let win_temp = sys_root.join("Temp");
     if win_temp.exists() {
         targets.push(CleanerTargetDef {
             id: "windows_temp",
-            name: "Windows System Temp",
-            description: "File sementara sistem di C:\\Windows\\Temp (optimal dengan hak Admin).",
+            name: "Windows System Temp (> 24h)",
+            description: tr(
+                "File sementara sistem > 24 jam di C:\\Windows\\Temp (optimal dengan hak Admin).",
+                "System temporary files older than 24 hours in C:\\Windows\\Temp (best as Admin).",
+            ),
             paths: vec![win_temp],
             requires_admin: true,
             risk_level: "Moderate",
             group: "system",
             is_recycle_bin: false,
+            min_age_secs: TEMP_GRACE_PERIOD_SECS,
         });
     }
 
@@ -235,19 +291,40 @@ fn build_cleaner_targets() -> Vec<CleanerTargetDef> {
         targets.push(CleanerTargetDef {
             id: "windows_update_cache",
             name: "Windows Update Download Cache",
-            description: "Sisa paket installer Windows Update (otomatis jeda sementara service Windows Update saat dibersihkan sebagai Admin).",
+            description: tr(
+                "Sisa paket installer Windows Update (otomatis jeda sementara service Windows Update saat dibersihkan sebagai Admin).",
+                "Leftover Windows Update installer packages (safely pauses Windows Update services during Admin cleanup).",
+            ),
             paths: vec![wu_cache],
             requires_admin: true,
             risk_level: "Moderate",
             group: "system",
             is_recycle_bin: false,
+            min_age_secs: 0,
         });
     }
 
     targets
 }
 
+fn is_file_older_than(meta: &fs::Metadata, min_age_secs: u64) -> bool {
+    if min_age_secs == 0 {
+        return true;
+    }
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .map(|age| age.as_secs() >= min_age_secs)
+        .unwrap_or(false)
+}
+
 fn dir_stats(paths: &[PathBuf]) -> (u64, usize) {
+    dir_stats_with_age(paths, 0)
+}
+
+fn dir_stats_with_age(paths: &[PathBuf], min_age_secs: u64) -> (u64, usize) {
     let mut total_bytes: u64 = 0;
     let mut count: usize = 0;
     for root in paths {
@@ -275,8 +352,10 @@ fn dir_stats(paths: &[PathBuf]) -> (u64, usize) {
         {
             if entry.file_type().is_file() && !is_reparse_point(&entry.path()) {
                 if let Ok(meta) = entry.metadata() {
-                    total_bytes = total_bytes.saturating_add(meta.len());
-                    count += 1;
+                    if is_file_older_than(&meta, min_age_secs) {
+                        total_bytes = total_bytes.saturating_add(meta.len());
+                        count += 1;
+                    }
                 }
             }
         }
@@ -296,7 +375,7 @@ pub fn scan_cleaner_targets() -> Vec<CleanerCategory> {
             let (size_bytes, file_count) = if def.is_recycle_bin {
                 query_recycle_bin_stats()
             } else {
-                dir_stats(&def.paths)
+                dir_stats_with_age(&def.paths, def.min_age_secs)
             };
 
             CleanerCategory {
@@ -318,13 +397,13 @@ pub fn scan_cleaner_targets() -> Vec<CleanerCategory> {
         .collect()
 }
 
-/// Fast single-pass estimator for Dashboard: scans only safe non-admin user temp & browser caches
-/// (skips 100k+ developer toolchain & Windows Update files and skips PowerShell Recycle Bin query).
+/// Fast single-pass estimator for Dashboard: scans only Safe non-admin user temp (>24h), crash dumps & browser caches
+/// (skips GPU shader caches, developer toolchains, Recycle Bin & Windows Update).
 pub fn scan_quick_cleaner_bytes() -> u64 {
     build_cleaner_targets()
         .into_iter()
-        .filter(|d| !d.requires_admin && d.group == "system" && !d.is_recycle_bin)
-        .map(|d| dir_stats(&d.paths).0)
+        .filter(|d| !d.requires_admin && d.group == "system" && d.risk_level == "Safe" && !d.is_recycle_bin)
+        .map(|d| dir_stats_with_age(&d.paths, d.min_age_secs).0)
         .sum()
 }
 
@@ -395,6 +474,19 @@ fn is_protected_system_path(path: &Path) -> bool {
     if blocked_exact.iter().any(|b| b == &normalized) {
         return true;
     }
+    let common_startup_prefix_sys =
+        format!(r"{}\programdata\microsoft\windows\start menu\programs\startup\", sys_drive);
+    let common_startup_prefix_c = r"c:\programdata\microsoft\windows\start menu\programs\startup\";
+    // Allow removing individual shortcut files inside Windows Common Startup folder
+    // (never the Startup directory itself or any other ProgramData\Microsoft directory)
+    if (normalized.starts_with(&common_startup_prefix_sys)
+        && normalized.len() > common_startup_prefix_sys.len())
+        || (normalized.starts_with(common_startup_prefix_c)
+            && normalized.len() > common_startup_prefix_c.len())
+    {
+        return false;
+    }
+
     if normalized.starts_with(&format!(r"{}\", sys_root))
         || normalized.starts_with("c:\\windows\\")
         || normalized.starts_with(&format!(r"{}\program files\", sys_drive))
@@ -540,7 +632,7 @@ fn remove_file_clearing_readonly(p: &Path) -> std::io::Result<()> {
     }
 }
 
-fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
+fn clean_directory_contents_with_age(root: &Path, min_age_secs: u64) -> (u64, usize, usize) {
     let mut freed: u64 = 0;
     let mut deleted: usize = 0;
     let mut skipped: usize = 0;
@@ -566,7 +658,13 @@ fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
             continue;
         }
         if entry.file_type().is_file() {
-            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let meta_opt = entry.metadata().ok();
+            if let Some(ref meta) = meta_opt {
+                if !is_file_older_than(meta, min_age_secs) {
+                    continue; // Preserve fresh (<24h) active app/installer temp files
+                }
+            }
+            let len = meta_opt.map(|m| m.len()).unwrap_or(0);
             match remove_file_clearing_readonly(p) {
                 Ok(_) => {
                     freed = freed.saturating_add(len);
@@ -577,6 +675,7 @@ fn clean_directory_contents(root: &Path) -> (u64, usize, usize) {
                 }
             }
         } else if entry.file_type().is_dir() {
+            // Only removes empty directories (directories holding recent or locked files stay intact)
             let _ = fs::remove_dir(p);
         }
     }
@@ -599,7 +698,7 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
         if def.is_recycle_bin {
             let (before_size, before_count) = query_recycle_bin_stats();
             if before_count == 0 && before_size == 0 {
-                details.push(format!("{}: sudah kosong", def.name));
+                details.push(format!("{}: {}", def.name, tr("sudah kosong", "already empty")));
             } else {
                 match empty_recycle_bin_native() {
                     Ok(_) => {
@@ -609,14 +708,19 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
                         freed_bytes = freed_bytes.saturating_add(delta_size);
                         deleted_files += delta_count;
                         skipped_files += after_count;
-                        details.push(format!(
-                            "{}: dikosongkan ({} item)",
-                            def.name, delta_count
-                        ));
+                        details.push(if is_en() {
+                            format!("{}: emptied ({} items)", def.name, delta_count)
+                        } else {
+                            format!("{}: dikosongkan ({} item)", def.name, delta_count)
+                        });
                     }
                     Err(e) => {
                         skipped_files += before_count;
-                        details.push(format!("{}: gagal ({})", def.name, e));
+                        details.push(if is_en() {
+                            format!("{}: failed ({})", def.name, e)
+                        } else {
+                            format!("{}: gagal ({})", def.name, e)
+                        });
                     }
                 }
             }
@@ -624,10 +728,17 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
             if !is_admin {
                 let (_, cnt) = dir_stats(&def.paths);
                 skipped_files += cnt;
-                details.push(format!(
-                    "{}: memerlukan hak Administrator (klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu)",
-                    def.name
-                ));
+                details.push(if is_en() {
+                    format!(
+                        "{}: requires Administrator privileges (click 'Run as Admin' in the sidebar first)",
+                        def.name
+                    )
+                } else {
+                    format!(
+                        "{}: memerlukan hak Administrator (klik 'Jalankan sebagai Admin' di sidebar terlebih dahulu)",
+                        def.name
+                    )
+                });
                 continue;
             }
             // Pause wuauserv & BITS while deleting locked Windows Update payloads, then automatically restart
@@ -636,7 +747,7 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
             let mut cat_del = 0usize;
             let mut cat_skip = 0usize;
             for path in &def.paths {
-                let (f, d, s) = clean_directory_contents(path);
+                let (f, d, s) = clean_directory_contents_with_age(path, def.min_age_secs);
                 cat_freed = cat_freed.saturating_add(f);
                 cat_del += d;
                 cat_skip += s;
@@ -644,16 +755,23 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
             freed_bytes = freed_bytes.saturating_add(cat_freed);
             deleted_files += cat_del;
             skipped_files += cat_skip;
-            details.push(format!(
-                "{}: {} file dihapus, {} file sedang dipakai/dilewati",
-                def.name, cat_del, cat_skip
-            ));
+            details.push(if is_en() {
+                format!(
+                    "{}: {} files deleted, {} in use/skipped",
+                    def.name, cat_del, cat_skip
+                )
+            } else {
+                format!(
+                    "{}: {} file dihapus, {} file sedang dipakai/dilewati",
+                    def.name, cat_del, cat_skip
+                )
+            });
         } else {
             let mut cat_freed = 0u64;
             let mut cat_del = 0usize;
             let mut cat_skip = 0usize;
             for path in &def.paths {
-                let (f, d, s) = clean_directory_contents(path);
+                let (f, d, s) = clean_directory_contents_with_age(path, def.min_age_secs);
                 cat_freed = cat_freed.saturating_add(f);
                 cat_del += d;
                 cat_skip += s;
@@ -662,15 +780,29 @@ pub fn execute_clean(category_ids: Vec<String>) -> CleanResult {
             deleted_files += cat_del;
             skipped_files += cat_skip;
             if def.requires_admin && !is_admin && cat_del == 0 && cat_skip > 0 {
-                details.push(format!(
-                    "{}: butuh hak Administrator untuk menghapus {} file sistem",
-                    def.name, cat_skip
-                ));
+                details.push(if is_en() {
+                    format!(
+                        "{}: requires Administrator privileges to delete {} system files",
+                        def.name, cat_skip
+                    )
+                } else {
+                    format!(
+                        "{}: butuh hak Administrator untuk menghapus {} file sistem",
+                        def.name, cat_skip
+                    )
+                });
             } else {
-                details.push(format!(
-                    "{}: {} file dihapus, {} file sedang dipakai/dilewati",
-                    def.name, cat_del, cat_skip
-                ));
+                details.push(if is_en() {
+                    format!(
+                        "{}: {} files deleted, {} in use/skipped",
+                        def.name, cat_del, cat_skip
+                    )
+                } else {
+                    format!(
+                        "{}: {} file dihapus, {} file sedang dipakai/dilewati",
+                        def.name, cat_del, cat_skip
+                    )
+                });
             }
         }
     }
@@ -687,7 +819,11 @@ pub fn analyze_storage_path(root_str: &str) -> Result<StorageAnalysis, String> {
     let start = Instant::now();
     let root = PathBuf::from(root_str);
     if !root.exists() {
-        return Err(format!("Path tidak ditemukan: {}", root_str));
+        return Err(if is_en() {
+            format!("Path not found: {}", root_str)
+        } else {
+            format!("Path tidak ditemukan: {}", root_str)
+        });
     }
 
     let mut direct_children_sizes: HashMap<PathBuf, (u64, usize, bool)> = HashMap::new();
@@ -931,15 +1067,48 @@ fn sort_duplicate_group_files(files: &mut [String]) {
     });
 }
 
+fn is_protected_app_binary_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "dll"
+            | "exe"
+            | "sys"
+            | "ocx"
+            | "drv"
+            | "cpl"
+            | "mui"
+            | "msi"
+            | "cab"
+            | "pak"
+            | "vpk"
+            | "gcf"
+            | "ncf"
+            | "asar"
+            | "node"
+            | "pyd"
+            | "so"
+            | "lib"
+            | "pdb"
+            | "winmd"
+    )
+}
+
 pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<DuplicateScanResult, String> {
     let start = Instant::now();
     let root = PathBuf::from(root_str);
     if !root.exists() {
-        return Err(format!("Folder tidak ditemukan: {}", root_str));
+        return Err(if is_en() {
+            format!("Folder not found: {}", root_str)
+        } else {
+            format!("Folder tidak ditemukan: {}", root_str)
+        });
     }
 
-    // Skip OS, installed-program, and internal toolchain directories when scanning a drive root or profile
-    // so users never accidentally scan & delete shared DLLs/OS files.
+    // Skip OS, installed-program, game launcher, and internal toolchain directories
+    // so users never accidentally scan & delete shared DLLs/game/OS files.
     let root_norm = root
         .to_string_lossy()
         .replace('/', "\\")
@@ -976,6 +1145,18 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
                                 | "$windows.~bt"
                                 | "$windows.~ws"
                                 | "msocache"
+                                | "steam"
+                                | "steamlibrary"
+                                | "steamapps"
+                                | "epic games"
+                                | "riot games"
+                                | "ubisoft"
+                                | "ea games"
+                                | "origin games"
+                                | "gog galaxy"
+                                | "battle.net"
+                                | "xboxgames"
+                                | "windowsapps"
                         ) || (skip_appdata && name == "appdata")
                             || (skip_os_dirs
                                 && matches!(
@@ -997,15 +1178,20 @@ pub fn find_duplicate_files(root_str: &str, min_size_bytes: u64) -> Result<Dupli
         .flatten()
     {
         if entry.file_type().is_file() {
+            let path = entry.path();
+            // Never flag executable/library/game archive binaries as removable duplicates
+            if is_protected_app_binary_extension(&path) {
+                continue;
+            }
             if let Ok(meta) = entry.metadata() {
                 // Skip OneDrive / iCloud cloud-only placeholders & symlinks before counting or hashing
-                if is_cloud_only_metadata(&meta) || is_reparse_point(&entry.path()) {
+                if is_cloud_only_metadata(&meta) || is_reparse_point(&path) {
                     continue;
                 }
                 scanned_files += 1;
                 let sz = meta.len();
                 if sz >= min_size_bytes.max(1024) {
-                    by_size.entry(sz).or_default().push(entry.path());
+                    by_size.entry(sz).or_default().push(path);
                 }
             }
         }
@@ -1077,7 +1263,11 @@ pub fn scan_dev_project_junk(root_str: &str) -> Result<DevJunkScanResult, String
     let start = Instant::now();
     let root = PathBuf::from(root_str);
     if !root.exists() {
-        return Err(format!("Folder tidak ditemukan: {}", root_str));
+        return Err(if is_en() {
+            format!("Folder not found: {}", root_str)
+        } else {
+            format!("Folder tidak ditemukan: {}", root_str)
+        });
     }
 
     let targets = ["node_modules", "target", ".venv", "venv", ".next", "__pycache__"];
@@ -1354,12 +1544,19 @@ fn split_windows_command_line(input: &str) -> Option<(String, Option<String>)> {
 pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
     let trimmed = uninstall_string.trim();
     if trimmed.is_empty() {
-        return Err("Aplikasi ini tidak menyediakan perintah uninstall standar.".into());
+        return Err(tr(
+            "Aplikasi ini tidak menyediakan perintah uninstall standar.",
+            "This application does not provide a standard uninstall command.",
+        )
+        .into());
     }
 
     let (exe, params) = split_windows_command_line(trimmed).ok_or_else(|| {
-        "Perintah uninstall ditolak demi keamanan karena mengandung karakter shell tidak valid."
-            .to_string()
+        tr(
+            "Perintah uninstall ditolak demi keamanan karena mengandung karakter shell tidak valid.",
+            "Uninstall command rejected for security due to invalid shell characters.",
+        )
+        .to_string()
     })?;
 
     let lower_exe = exe.to_ascii_lowercase();
@@ -1370,37 +1567,363 @@ pub fn launch_uninstaller(uninstall_string: &str) -> Result<String, String> {
     if !is_msiexec {
         let p = Path::new(&exe);
         if !p.exists() || !p.is_file() || is_reparse_point(p) {
-            return Err(format!(
-                "File uninstaller tidak ditemukan atau tidak valid: {}",
-                exe
-            ));
+            return Err(if is_en() {
+                format!("Uninstaller executable not found or invalid: {}", exe)
+            } else {
+                format!("File uninstaller tidak ditemukan atau tidak valid: {}", exe)
+            });
         }
     }
 
     // Launch via native ShellExecuteW on COM STA thread (zero cmd.exe, automatically handles UAC manifests!)
-    shell_execute_open_with_args(&exe, params.as_deref())
-        .map_err(|e| format!("Gagal menjalankan uninstaller '{}': {}", exe, e))?;
-    Ok("Uninstaller bawaan aplikasi telah dijalankan secara aman.".into())
+    shell_execute_open_with_args(&exe, params.as_deref()).map_err(|e| {
+        if is_en() {
+            format!("Failed to launch uninstaller '{}': {}", exe, e)
+        } else {
+            format!("Gagal menjalankan uninstaller '{}': {}", exe, e)
+        }
+    })?;
+    Ok(tr(
+        "Uninstaller bawaan aplikasi telah dijalankan secara aman.",
+        "Application's built-in uninstaller launched safely.",
+    )
+    .into())
+}
+
+pub fn is_valid_winget_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.len() < 2 || trimmed.len() > 128 || trimmed.starts_with('-') || trimmed.starts_with('.')
+    {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
+fn looks_like_winget_package_id(id: &str) -> bool {
+    if !is_valid_winget_id(id) {
+        return false;
+    }
+    // Standard winget IDs are Publisher.Package (contain a dot), while MS Store IDs are 12-char alphanumeric
+    id.contains('.')
+        || (id.len() == 12
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+}
+
+pub fn parse_winget_upgrade_output(raw: &str) -> Vec<WingetOutdatedApp> {
+    let mut apps: Vec<WingetOutdatedApp> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut in_table = false;
+    let mut has_source_col = true;
+    let mut prev_non_empty = String::new();
+
+    for raw_line in raw.lines() {
+        // Strip trailing \r before splitting progress spinner prefixes (`- \ | /` and progress bars)
+        let line = raw_line
+            .trim_end_matches('\r')
+            .rsplit('\r')
+            .next()
+            .unwrap_or("")
+            .trim_end();
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            in_table = false;
+            continue;
+        }
+
+        if trimmed.len() >= 20 && trimmed.chars().all(|c| c == '-') {
+            in_table = true;
+            let header_cols = prev_non_empty.split_whitespace().count();
+            has_source_col = header_cols >= 5 || header_cols == 0;
+            continue;
+        }
+
+        if !in_table {
+            prev_non_empty = trimmed.to_string();
+            continue;
+        }
+
+        let mut tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let min_tokens = if has_source_col { 5 } else { 4 };
+        if tokens.len() < min_tokens {
+            prev_non_empty = trimmed.to_string();
+            continue;
+        }
+
+        let source = if has_source_col {
+            let last = *tokens.last().unwrap_or(&"");
+            if !last.contains('.')
+                && last.len() <= 24
+                && last
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                tokens.pop().unwrap_or("winget").to_string()
+            } else {
+                "winget".to_string()
+            }
+        } else {
+            "winget".to_string()
+        };
+
+        let Some(avail_tok) = tokens.pop() else {
+            continue;
+        };
+        let Some(inst_tok) = tokens.pop() else {
+            continue;
+        };
+        let installed_version = if tokens.last() == Some(&"<") {
+            tokens.pop();
+            format!("< {}", inst_tok)
+        } else {
+            inst_tok.to_string()
+        };
+        let Some(id_tok) = tokens.pop() else {
+            continue;
+        };
+
+        // Skip truncated/unparseable rows without aborting remaining valid rows in the table
+        if tokens.is_empty() || !looks_like_winget_package_id(id_tok) {
+            prev_non_empty = trimmed.to_string();
+            continue;
+        }
+
+        let name = tokens.join(" ");
+        let dedup_key = id_tok.to_ascii_lowercase();
+        if !name.is_empty() && seen.insert(dedup_key) {
+            apps.push(WingetOutdatedApp {
+                name,
+                id: id_tok.to_string(),
+                installed_version,
+                available_version: avail_tok.to_string(),
+                source,
+            });
+        }
+    }
+
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps
+}
+
+pub fn check_winget_updates() -> WingetUpgradeList {
+    let start = Instant::now();
+
+    let mut ver_cmd = Command::new("winget");
+    ver_cmd.arg("--version");
+    #[cfg(windows)]
+    ver_cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let winget_version = match ver_cmd.output() {
+        Ok(out) if out.status.success() => {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+        _ => {
+            return WingetUpgradeList {
+                winget_available: false,
+                winget_version: String::new(),
+                elapsed_ms: start.elapsed().as_millis(),
+                message: tr(
+                    "Winget (Windows Package Manager) belum terpasang. Pasang 'App Installer' dari Microsoft Store untuk mengaktifkan update 1-klik.",
+                    "Winget (Windows Package Manager) is not installed. Install 'App Installer' from Microsoft Store to enable 1-click updates.",
+                )
+                .into(),
+                apps: Vec::new(),
+            };
+        }
+    };
+
+    let mut cmd = Command::new("winget");
+    cmd.args([
+        "upgrade",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let apps = parse_winget_upgrade_output(&stdout);
+            // Winget returns 0 on success, or 0x8A15002B (-1978335189) / 0x8A150014 (-1978335212) when up to date
+            let code = out.status.code().unwrap_or(0);
+            let clean_no_updates =
+                out.status.success() || code == -1978335189 || code == -1978335212;
+            let msg = if apps.is_empty() && !clean_no_updates {
+                tr(
+                    "Winget gagal memeriksa pembaruan (periksa koneksi internet atau coba lagi).",
+                    "Winget failed to check for updates (check your internet connection and try again).",
+                )
+                .to_string()
+            } else if apps.is_empty() {
+                tr(
+                    "Semua aplikasi yang didukung Winget sudah versi terbaru!",
+                    "All Winget-supported applications are already up to date!",
+                )
+                .to_string()
+            } else if is_en() {
+                format!("Found {} outdated applications ready to update.", apps.len())
+            } else {
+                format!("Ditemukan {} aplikasi usang siap diperbarui.", apps.len())
+            };
+            WingetUpgradeList {
+                winget_available: true,
+                winget_version,
+                elapsed_ms: start.elapsed().as_millis(),
+                message: msg,
+                apps,
+            }
+        }
+        Err(e) => WingetUpgradeList {
+            winget_available: true,
+            winget_version,
+            elapsed_ms: start.elapsed().as_millis(),
+            message: if is_en() {
+                format!("Failed to check Winget updates: {}", e)
+            } else {
+                format!("Gagal memeriksa pembaruan Winget: {}", e)
+            },
+            apps: Vec::new(),
+        },
+    }
+}
+
+pub fn upgrade_winget_app(package_id: &str) -> Result<ActionResponse, String> {
+    let id = package_id.trim();
+    if !looks_like_winget_package_id(id) {
+        return Err(tr(
+            "ID paket Winget tidak valid.",
+            "Invalid Winget package ID.",
+        )
+        .into());
+    }
+
+    let mut cmd = Command::new("winget");
+    cmd.args([
+        "upgrade",
+        "--id",
+        id,
+        "--exact",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| {
+        if is_en() {
+            format!("Failed to launch Winget: {}", e)
+        } else {
+            format!("Gagal menjalankan Winget: {}", e)
+        }
+    })?;
+
+    let stdout_clean: String = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let stderr_clean = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let combined = if !stdout_clean.is_empty() {
+        stdout_clean
+    } else {
+        stderr_clean
+    };
+
+    if out.status.success() {
+        Ok(ActionResponse {
+            ok: true,
+            message: if is_en() {
+                format!("{} updated successfully!", id)
+            } else {
+                format!("{} berhasil diperbarui!", id)
+            },
+            output: Some(combined),
+        })
+    } else {
+        let lower = combined.to_ascii_lowercase();
+        let needs_admin = lower.contains("administrator")
+            || lower.contains("elevation")
+            || lower.contains("access is denied");
+        let msg = if needs_admin {
+            if is_en() {
+                format!(
+                    "{} requires Administrator privileges to update (click 'Run as Admin' in the sidebar).",
+                    id
+                )
+            } else {
+                format!(
+                    "{} memerlukan hak Administrator untuk update (klik 'Jalankan sebagai Admin' di sidebar).",
+                    id
+                )
+            }
+        } else if is_en() {
+            format!(
+                "Update for {} did not finish cleanly (code {:?}). App may be running or require manual installer.",
+                id,
+                out.status.code()
+            )
+        } else {
+            format!(
+                "Update {} belum selesai sempurna (kode {:?}). Aplikasi mungkin sedang berjalan atau butuh installer manual.",
+                id,
+                out.status.code()
+            )
+        };
+        Ok(ActionResponse {
+            ok: false,
+            message: msg,
+            output: Some(combined),
+        })
+    }
 }
 
 /// Moves a single path to Windows Recycle Bin on a dedicated fresh OS thread
 /// so `trash`'s STA `CoInitializeEx(COINIT_APARTMENTTHREADED)` never collides with Tokio/sysinfo MTA worker threads.
 pub fn delete_to_recycle_bin_safe(path: &Path) -> Result<(), String> {
     if is_protected_system_path(path) || is_reparse_point(path) {
-        return Err(format!(
-            "Ditolak demi keamanan (path sistem/symlink): {}",
-            path.to_string_lossy()
-        ));
+        return Err(if is_en() {
+            format!(
+                "Blocked for safety (system path/symlink): {}",
+                path.to_string_lossy()
+            )
+        } else {
+            format!(
+                "Ditolak demi keamanan (path sistem/symlink): {}",
+                path.to_string_lossy()
+            )
+        });
     }
     let owned = path.to_path_buf();
+    let en = is_en();
     std::thread::spawn(move || {
-        trash::delete(&owned).map_err(|e| format!("Gagal memindahkan ke Recycle Bin: {e}"))
+        trash::delete(&owned).map_err(|e| {
+            if en {
+                format!("Failed to move to Recycle Bin: {e}")
+            } else {
+                format!("Gagal memindahkan ke Recycle Bin: {e}")
+            }
+        })
     })
     .join()
-    .map_err(|_| "Operasi Recycle Bin terhenti secara tak terduga.".to_string())?
+    .map_err(|_| {
+        tr(
+            "Operasi Recycle Bin terhenti secara tak terduga.",
+            "Recycle Bin operation terminated unexpectedly.",
+        )
+        .to_string()
+    })?
 }
 
 pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
+    let en = is_en();
     let mut skipped: usize = 0;
     let mut details: Vec<String> = Vec::new();
     let mut valid_items: Vec<(String, PathBuf, u64)> = Vec::new();
@@ -1414,7 +1937,11 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
         let p = Path::new(&p_str);
         if is_protected_system_path(p) || is_reparse_point(p) {
             skipped += 1;
-            details.push(format!("Ditolak demi keamanan (path sistem/symlink): {}", p_str));
+            details.push(if en {
+                format!("Blocked for safety (system path/symlink): {}", p_str)
+            } else {
+                format!("Ditolak demi keamanan (path sistem/symlink): {}", p_str)
+            });
             continue;
         }
         if !p.exists() {
@@ -1447,6 +1974,11 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
         let mut deleted: usize = 0;
         let mut local_skipped: usize = 0;
         let mut local_details: Vec<String> = Vec::new();
+        let moved_prefix = if en {
+            "Moved to Recycle Bin: "
+        } else {
+            "Dipindah ke Recycle Bin: "
+        };
 
         // Try fast single-operation batch trash first
         let all_paths: Vec<&Path> = valid_items.iter().map(|(_, p, _)| p.as_path()).collect();
@@ -1454,7 +1986,7 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
             for (p_str, _, sz) in valid_items {
                 freed = freed.saturating_add(sz);
                 deleted += 1;
-                local_details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
+                local_details.push(format!("{}{}", moved_prefix, p_str));
             }
         } else {
             // Fallback per-file so locked items don't block the remaining valid files
@@ -1463,18 +1995,22 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
                 if !p.exists() {
                     freed = freed.saturating_add(sz);
                     deleted += 1;
-                    local_details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
+                    local_details.push(format!("{}{}", moved_prefix, p_str));
                     continue;
                 }
                 match trash::delete(&p) {
                     Ok(_) => {
                         freed = freed.saturating_add(sz);
                         deleted += 1;
-                        local_details.push(format!("Dipindah ke Recycle Bin: {}", p_str));
+                        local_details.push(format!("{}{}", moved_prefix, p_str));
                     }
                     Err(e) => {
                         local_skipped += 1;
-                        local_details.push(format!("Gagal menghapus {}: {}", p_str, e));
+                        local_details.push(if en {
+                            format!("Failed to delete {}: {}", p_str, e)
+                        } else {
+                            format!("Gagal menghapus {}: {}", p_str, e)
+                        });
                     }
                 }
             }
@@ -1483,7 +2019,13 @@ pub fn move_paths_to_trash(paths: Vec<String>) -> Result<CleanResult, String> {
         (freed, deleted, local_skipped, local_details)
     })
     .join()
-    .map_err(|_| "Gagal menjalankan thread Recycle Bin secara aman.".to_string())?;
+    .map_err(|_| {
+        tr(
+            "Gagal menjalankan thread Recycle Bin secara aman.",
+            "Failed to run Recycle Bin thread safely.",
+        )
+        .to_string()
+    })?;
 
     skipped += thread_skipped;
     details.extend(thread_details);
@@ -1509,6 +2051,9 @@ mod tests {
         assert!(is_protected_system_path(Path::new("C:\\Windows\\System32\\cmd.exe")));
         assert!(is_protected_system_path(Path::new("C:\\Program Files")));
         assert!(is_protected_system_path(Path::new("C:\\Program Files\\SomeApp\\app.dll")));
+        assert!(is_protected_system_path(Path::new("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup")));
+        assert!(is_protected_system_path(Path::new("C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe")));
+        assert!(!is_protected_system_path(Path::new("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\SomeApp.lnk")));
         assert!(!is_protected_system_path(Path::new("C:\\Projects\\demo\\node_modules")));
     }
 
@@ -1537,12 +2082,46 @@ mod tests {
         perms.set_readonly(true);
         fs::set_permissions(&ro_file, perms).expect("set readonly");
 
-        let (freed, deleted, skipped) = clean_directory_contents(&tmp_dir);
+        let (freed, deleted, skipped) = clean_directory_contents_with_age(&tmp_dir, 0);
         assert_eq!(deleted, 1);
         assert_eq!(skipped, 0);
         assert_eq!(freed, 16);
         assert!(!ro_file.exists());
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn cleaner_preserves_fresh_temp_files_within_24h_grace_period() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "mydevice_grace_clean_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create test dir");
+        let fresh_file = tmp_dir.join("active_installer.tmp");
+        fs::write(&fresh_file, b"active runtime payload").expect("write fresh file");
+
+        let (sz, cnt) = dir_stats_with_age(&[tmp_dir.clone()], TEMP_GRACE_PERIOD_SECS);
+        assert_eq!(cnt, 0);
+        assert_eq!(sz, 0);
+
+        let (freed, deleted, skipped) =
+            clean_directory_contents_with_age(&tmp_dir, TEMP_GRACE_PERIOD_SECS);
+        assert_eq!(deleted, 0);
+        assert_eq!(freed, 0);
+        assert_eq!(skipped, 0);
+        assert!(fresh_file.exists(), "fresh temp file (<24h) must not be deleted");
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn duplicate_finder_protects_app_and_game_binary_extensions() {
+        assert!(is_protected_app_binary_extension(Path::new("steam_api64.dll")));
+        assert!(is_protected_app_binary_extension(Path::new("steam.exe")));
+        assert!(is_protected_app_binary_extension(Path::new("resources.pak")));
+        assert!(is_protected_app_binary_extension(Path::new("app.asar")));
+        assert!(!is_protected_app_binary_extension(Path::new("vacation_photo.jpg")));
+        assert!(!is_protected_app_binary_extension(Path::new("report_copy.pdf")));
     }
 
     #[test]
@@ -1594,5 +2173,55 @@ mod tests {
             .expect("move_paths_to_trash must not crash on COM MTA thread");
         assert_eq!(res.deleted_files, 1);
         assert!(!tmp.exists(), "temp file should have moved to Recycle Bin");
+    }
+
+    #[test]
+    fn validates_winget_package_ids_strictly() {
+        assert!(looks_like_winget_package_id("Git.Git"));
+        assert!(looks_like_winget_package_id("Microsoft.VCRedist.2015+.x64"));
+        assert!(looks_like_winget_package_id("9WZDNCRFJ3TJ"));
+        assert!(!looks_like_winget_package_id(""));
+        assert!(!looks_like_winget_package_id("--force"));
+        assert!(!looks_like_winget_package_id("Git.Git & calc.exe"));
+        assert!(!looks_like_winget_package_id("Git.Git;whoami"));
+        assert!(!looks_like_winget_package_id("upgrades"));
+    }
+
+    #[test]
+    fn parses_winget_upgrade_table_with_spinners_and_wide_versions() {
+        let sample = "\r   - \r   \\ \rName                                                         Id                                    Version          Available           Source\r\n\
+----------------------------------------------------------------------------------------------------------------------------------------------\r\n\
+Git                                                          Git.Git                               2.43.0           2.56.1.2            winget\r\n\
+Truncated App                                                Some.Very.Long.Id…                    1.0              2.0                 winget\r\n\
+Microsoft Teams                                              Microsoft.Teams                       26032.208.4399.5 26304.1207.5384.858 winget\r\n\
+Microsoft Visual C++ v14 Redistributable (x64) - 14.51.36247 Microsoft.VCRedist.2015+.x64          14.51.36247.0    14.52.37029.0       winget\r\n\
+Legacy Tool                                                  Vendor.Legacy                         < 1.0.0          2.1.0               winget\r\n\
+5 upgrades available.\r\n";
+
+        let apps = parse_winget_upgrade_output(sample);
+        assert_eq!(apps.len(), 4);
+        let git = apps.iter().find(|a| a.id == "Git.Git").expect("Git.Git");
+        assert_eq!(git.installed_version, "2.43.0");
+        assert_eq!(git.available_version, "2.56.1.2");
+        assert_eq!(git.source, "winget");
+
+        let teams = apps
+            .iter()
+            .find(|a| a.id == "Microsoft.Teams")
+            .expect("Microsoft.Teams");
+        assert_eq!(teams.installed_version, "26032.208.4399.5");
+        assert_eq!(teams.available_version, "26304.1207.5384.858");
+
+        let vc = apps
+            .iter()
+            .find(|a| a.id == "Microsoft.VCRedist.2015+.x64")
+            .expect("VCRedist");
+        assert!(vc.name.contains("Visual C++"));
+
+        let legacy = apps
+            .iter()
+            .find(|a| a.id == "Vendor.Legacy")
+            .expect("Legacy");
+        assert_eq!(legacy.installed_version, "< 1.0.0");
     }
 }

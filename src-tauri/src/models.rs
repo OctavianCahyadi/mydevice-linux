@@ -372,6 +372,18 @@ pub struct BatteryHealthReport {
     pub health_percent: Option<f32>,
     pub cycle_count: Option<u32>,
     pub power_plan: String,
+    #[serde(default)]
+    pub discharge_rate_mw: Option<u32>,
+    #[serde(default)]
+    pub charge_rate_mw: Option<u32>,
+    #[serde(default)]
+    pub voltage_mv: Option<u32>,
+    #[serde(default)]
+    pub remaining_capacity_mwh: Option<u64>,
+    #[serde(default)]
+    pub power_watts: Option<f32>,
+    #[serde(default)]
+    pub drain_level: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -422,6 +434,16 @@ pub struct UpdateCheckResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GithubCommunityStats {
+    pub total_downloads: u64,
+    pub latest_release_downloads: u64,
+    pub latest_tag: String,
+    pub releases_count: usize,
+    pub stars: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RamTrimResult {
     pub freed_bytes: u64,
     pub trimmed_processes: usize,
@@ -450,4 +472,148 @@ pub struct HistoryPoint {
     pub gpu_percent: f32,
     pub net_bytes_per_sec: u64,
     pub disk_bytes_per_sec: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticFinding {
+    pub id: String,
+    pub severity: String, // "critical" | "warning" | "ok"
+    pub category: String, // "cpu" | "thermal" | "ram" | "disk" | "startup"
+    pub title: String,
+    pub explanation: String,
+    pub action_id: Option<String>,
+    pub action_label: Option<String>,
+    pub action_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticReport {
+    pub health_score: u8,
+    pub verdict: String,
+    pub summary: String,
+    pub cpu_usage: f32,
+    pub ram_percent: f32,
+    pub max_temp_c: Option<f32>,
+    pub disk_io_mbps: f64,
+    pub generated_at: String,
+    pub findings: Vec<DiagnosticFinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockerProcess {
+    pub pid: u32,
+    pub name: String,
+    pub app_name: String,
+    pub service_name: String,
+    pub app_type: String,
+    pub exe_path: String,
+    pub is_critical: bool,
+    pub restartable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockReport {
+    pub target_path: String,
+    pub is_dir: bool,
+    pub scanned_files: usize,
+    pub truncated: bool,
+    pub elapsed_ms: u128,
+    pub lockers: Vec<FileLockerProcess>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WingetOutdatedApp {
+    pub name: String,
+    pub id: String,
+    pub installed_version: String,
+    pub available_version: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WingetUpgradeList {
+    pub winget_available: bool,
+    pub winget_version: String,
+    pub elapsed_ms: u128,
+    pub message: String,
+    pub apps: Vec<WingetOutdatedApp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsEntry {
+    pub line_number: usize,
+    pub ip: String,
+    pub domains: Vec<String>,
+    pub classification: String, // "local" | "adblock" | "suspicious"
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsReport {
+    pub hosts_path: String,
+    pub total_entries: usize,
+    pub local_count: usize,
+    pub adblock_count: usize,
+    pub suspicious_count: usize,
+    pub is_admin: bool,
+    pub entries: Vec<HostsEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsPresetBenchmark {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub primary: String,
+    pub secondary: String,
+    pub latency_ms: Option<u32>,
+    pub is_fastest: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkAdapterDns {
+    pub alias: String,
+    pub description: String,
+    pub current_dns: Vec<String>,
+    pub active_preset_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsStatusReport {
+    pub is_admin: bool,
+    pub elapsed_ms: u128,
+    pub adapters: Vec<NetworkAdapterDns>,
+    pub presets: Vec<DnsPresetBenchmark>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeLockEntry {
+    pub category: String,
+    pub caller_type: String,
+    pub name: String,
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeLockReport {
+    pub is_admin: bool,
+    pub requires_admin: bool,
+    pub active_count: usize,
+    pub elapsed_ms: u128,
+    pub message: String,
+    pub entries: Vec<WakeLockEntry>,
 }

@@ -26,6 +26,7 @@ import {
   CheckCircle2,
   Minimize2,
   Maximize2,
+  Stethoscope,
 } from "lucide-react";
 import { api } from "../api";
 import { HistoryChart24h } from "../components/HistoryChart24h";
@@ -58,6 +59,7 @@ interface DashboardPageProps {
   onNavigate: (tab: NavTab) => void;
   onToggleFocusMode: () => void;
   onTrimRam: () => void;
+  onOpenDiagnose: () => void;
   compactMode: boolean;
   onToggleCompactMode: () => void;
   onToast: (type: "success" | "error" | "info", text: string) => void;
@@ -91,6 +93,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onToggleFocusMode,
   onTrimRam,
+  onOpenDiagnose,
   compactMode,
   onToggleCompactMode,
   onToast,
@@ -170,8 +173,31 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   useEffect(() => {
-    loadSecondaryTelemetry(false);
+    // Sync Rust backend language BEFORE initial Security Audit so EN startup never caches ID strings
+    api
+      .setAppLanguage(language)
+      .catch(() => {})
+      .finally(() => {
+        loadSecondaryTelemetry(false);
+      });
   }, []);
+
+  // Re-fetch localized security audit summary when language changes
+  const prevLangRef = React.useRef<AppLanguage>(language);
+  useEffect(() => {
+    if (prevLangRef.current === language) return;
+    prevLangRef.current = language;
+    api
+      .setAppLanguage(language)
+      .then(() => api.runSecurityAudit())
+      .then((sec) => {
+        setSecurityAudit(sec);
+        if (dashboardSecondaryCache) {
+          dashboardSecondaryCache = { ...dashboardSecondaryCache, securityAudit: sec };
+        }
+      })
+      .catch(() => {});
+  }, [language]);
 
   const handlePowerSwitch = async (p: PowerPlanInfo) => {
     try {
@@ -192,7 +218,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       const res = await api.runCleaner(["user_temp", "browser_cache"]);
       onToast(
         "success",
-        `Quick Clean selesai: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file).`
+        en
+          ? `Quick Clean finished: ${formatBytes(res.freedBytes)} freed (${res.deletedFiles} files).`
+          : `Quick Clean selesai: ${formatBytes(res.freedBytes)} dibebaskan (${res.deletedFiles} file).`
       );
       loadSecondaryTelemetry(true);
     } catch (e) {
@@ -279,7 +307,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300">
             <Clock className="w-3.5 h-3.5 text-slate-400" />
-            <span className="tabular-nums">{formatUptime(snapshot.uptimeSecs)}</span>
+            <span className="tabular-nums">{formatUptime(snapshot.uptimeSecs, language)}</span>
           </div>
           <button
             onClick={() => onNavigate("processes")}
@@ -328,7 +356,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <button
             onClick={() => loadSecondaryTelemetry(true)}
             disabled={loadingSecondary}
-            title="Segarkan audit, S.M.A.R.T., cleaner, dan ping"
+            title={
+              en
+                ? "Refresh security audit, S.M.A.R.T., cleaner estimate, and ping"
+                : "Segarkan audit, S.M.A.R.T., cleaner, dan ping"
+            }
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-300 transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingSecondary ? "animate-spin" : ""}`} />
@@ -349,6 +381,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={onOpenDiagnose}
+            title={
+              en
+                ? '1-Click root-cause check: "Why is my laptop slow / hot?"'
+                : 'Diagnosa 1-klik: "Kenapa laptop lemot / panas?"'
+            }
+            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[11px] font-semibold text-cyan-300 transition cursor-pointer"
+          >
+            <Stethoscope className="w-3 h-3 text-cyan-400" />
+            {en ? "Quick Diagnose" : "Diagnosa Cepat"}
+          </button>
           <button
             onClick={onTrimRam}
             title={
@@ -395,7 +439,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             onClick={() =>
               api
                 .exportHealthReport()
-                .then((p) => onToast("success", `Laporan HTML dibuat: ${p}`))
+                .then((p) =>
+                  onToast(
+                    "success",
+                    en ? `HTML report saved: ${p}` : `Laporan HTML dibuat: ${p}`
+                  )
+                )
                 .catch((e) => onToast("error", String(e)))
             }
             className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[11px] font-medium text-slate-200 cursor-pointer"
@@ -499,7 +548,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 className="text-[11px] text-slate-400 mt-0.5 truncate"
                 title={snapshot.gpu?.name || ""}
               >
-                {snapshot.gpu?.name || "Mendeteksi GPU..."}
+                {snapshot.gpu?.name || (en ? "Detecting GPU..." : "Mendeteksi GPU...")}
               </p>
             </div>
             <div className="text-right text-[11px] text-slate-400 shrink-0 font-mono">
@@ -544,7 +593,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-500 uppercase">Disk Fisik</div>
+                <div className="text-[10px] text-slate-500 uppercase">
+                  {en ? "Physical Disk" : "Disk Fisik"}
+                </div>
                 <div className="font-bold text-slate-100 font-mono tabular-nums mt-0.5 truncate">
                   R {formatSpeed(snapshot.diskReadBytesPerSec)}
                 </div>
@@ -897,7 +948,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="border-t border-slate-800 pt-2.5 flex flex-wrap items-center gap-2">
               <span className="flex items-center gap-1 text-[11px] font-semibold text-slate-400">
                 <Thermometer className="w-3.5 h-3.5 text-amber-500" />
-                Suhu:
+                {en ? "Temp:" : "Suhu:"}
               </span>
               {snapshot.temperatures.slice(0, 6).map((tItem, idx) => (
                 <span

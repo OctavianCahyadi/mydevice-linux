@@ -118,6 +118,8 @@ html.light-theme {
   --color-violet-300: #4338ca;
   --color-violet-400: #4f46e5;
   --color-blue-200: #1e40af;
+  --color-blue-300: #1d4ed8;
+  --color-blue-400: #2563eb;
   --color-sky-400: #0284c7;
 
   /* Semantic soft surface tints replacing dark-only -950/-900 backgrounds */

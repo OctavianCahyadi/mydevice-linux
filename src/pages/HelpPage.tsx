@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   BookOpen,
   Keyboard,
@@ -12,9 +12,11 @@ import {
   RefreshCw,
   HelpCircle,
   CheckCircle2,
+  Download,
+  Star,
 } from "lucide-react";
 import { api } from "../api";
-import type { AppLanguage, UpdateCheckResult } from "../types";
+import type { AppLanguage, GithubCommunityStats, UpdateCheckResult } from "../types";
 
 interface HelpPageProps {
   language: AppLanguage;
@@ -24,7 +26,25 @@ interface HelpPageProps {
 export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [communityStats, setCommunityStats] = useState<GithubCommunityStats | null>(null);
   const isEn = language === "en";
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getGithubCommunityStats()
+      .then((stats) => {
+        if (active && stats.totalDownloads > 0) {
+          setCommunityStats(stats);
+        }
+      })
+      .catch(() => {
+        // Offline or rate-limited — degrade silently without bothering the user
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -43,60 +63,62 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
     ? [
         {
           icon: Cpu,
-          title: "Overview & Process Manager",
-          desc: "Monitor real-time CPU, RAM, 64-bit GPU VRAM, Physical Disk I/O, and Network speed. In Processes, multi-process apps (like Brave/Chrome) are grouped automatically so 'Close App' closes all tabs & windows cleanly.",
+          title: "Overview, Quick Diagnose & Process Manager",
+          desc: "Monitor real-time CPU, RAM, 64-bit GPU VRAM, Physical Disk I/O, and Network speed. Click 'Quick Diagnose' to pinpoint why your laptop is slow or hot in < 50 ms with 1-click fixes. Multi-process apps (Chrome/Brave) are grouped automatically in Processes.",
         },
         {
           icon: HardDrive,
-          title: "Storage, Treemap & Dev Cleaner",
-          desc: "Safely preview and clean Temp, Recycle Bin, browser caches (never touches passwords/cookies), and developer caches. Use Visual Treemap to spot large folders, BLAKE3 Duplicate Finder, and Dev Projects scanner.",
+          title: "Storage, File Lock Hunter & Winget Updater",
+          desc: "Safely preview and clean Temp (>24h grace period), browser caches, and developer caches. Use Visual Treemap, BLAKE3 Duplicate Finder, Dev Projects scanner, native Win32 File Lock Hunter (< 5 ms), and 1-Click Winget App Updater in Installed Apps.",
         },
         {
           icon: ShieldCheck,
-          title: "Security Center, Watchdog & Firewall",
-          desc: "Run a full Windows security audit (Defender, Firewall, UAC, BitLocker, SmartScreen, RDP), inspect Camera/Mic privacy logs, block any app's internet via Windows Firewall, scan LAN devices, and hash files with optional VirusTotal v3.",
+          title: "Security Center, DNS Switcher & Hosts Shield",
+          desc: "Run a full Windows security audit (Defender/3rd-party AV, Firewall, UAC, BitLocker, SmartScreen, RDP), monitor Camera/Mic privacy (Watchdog), block apps via Firewall, benchmark & switch DNS (Cloudflare/AdGuard/Quad9), and guard Windows hosts against hijacks.",
         },
         {
           icon: Wrench,
-          title: "System Tools & Privacy Tweaker",
-          desc: "Check SSD S.M.A.R.T. health, Battery wear & cycle count, switch Power Plans in 1 click, toggle reversible Windows Privacy tweaks (Advertising ID, Bing Search, Tips), and export an HTML Health Report.",
+          title: "Auto-Booster, Battery Wattage & Wake-Lock Detective",
+          desc: "Set Auto-Booster rules for games or heavy apps (auto High Performance, RAM Trim & Mini HUD, restored on exit), monitor real-time Battery Wattage & S.M.A.R.T. NVMe health, detect sleep blockers (powercfg /requests), toggle Privacy Tweaks, and export HTML Health Reports.",
         },
       ]
     : [
         {
           icon: Cpu,
-          title: "Overview & Process Manager",
-          desc: "Pantau CPU, RAM, GPU VRAM 64-bit, Disk I/O fisik, dan Network secara live. Di Processes, aplikasi multi-proses (seperti Brave/Chrome) otomatis dikelompokkan sehingga tombol 'Tutup App' menutup seluruh jendela dengan tuntas.",
+          title: "Overview, Diagnosa Cepat & Process Manager",
+          desc: "Pantau CPU, RAM, GPU VRAM 64-bit, Disk I/O fisik, dan Network live. Klik 'Diagnosa Cepat' untuk cari tahu kenapa laptop lemot/panas (< 50 ms) beserta tombol perbaikan 1-klik. Aplikasi multi-proses (Chrome/Brave) otomatis dikelompokkan di Processes.",
         },
         {
           icon: HardDrive,
-          title: "Storage, Treemap & Dev Cleaner",
-          desc: "Pindai & bersihkan Temp, Recycle Bin, cache browser (login/cookies tetap 100% aman), dan cache developer. Gunakan Treemap interaktif, Duplicate Finder BLAKE3, dan pemindai folder node_modules/target.",
+          title: "Storage, File Lock Hunter & Winget Updater",
+          desc: "Pindai & bersihkan Temp (>24 jam), cache browser (login/cookies aman), dan cache developer. Dilengkapi Visual Treemap, Duplikat BLAKE3, Dev Projects, File Lock Hunter native Win32 (< 5 ms), dan 1-Klik Winget App Updater di Installed Apps.",
         },
         {
           icon: ShieldCheck,
-          title: "Security Center, Watchdog & Firewall",
-          desc: "Audit keamanan Windows (Defender, Firewall, UAC, BitLocker, SmartScreen, RDP), pantau akses Kamera/Mikrofon real-time (Watchdog), blokir internet aplikasi via Firewall, pindai perangkat LAN, dan cek hash file / VirusTotal.",
+          title: "Security Center, DNS Switcher & Hosts Shield",
+          desc: "Audit keamanan Windows (Defender/AV pihak ketiga, Firewall, UAC, BitLocker, SmartScreen, RDP), pantau privasi Kamera/Mikrofon (Watchdog), blokir internet aplikasi, benchmark & ganti DNS 1-klik (Cloudflare/AdGuard/Quad9), serta lindungi file hosts dari pembajakan.",
         },
         {
           icon: Wrench,
-          title: "System Tools & Privacy Tweaker",
-          desc: "Cek kesehatan SSD (S.M.A.R.T.), kesehatan baterai, ganti Power Plan 1-klik, atur Privacy Tweaker Windows yang aman & bisa dikembalikan ke default, serta export Laporan Kesehatan HTML.",
+          title: "Auto-Booster, Daya Baterai & Detektif Insomnia",
+          desc: "Atur aturan Auto-Booster untuk game/app berat (otomatis High Performance, Trim RAM & Mini HUD, kembali normal saat ditutup), pantau Wattage baterai & kesehatan SSD NVMe, cek aplikasi penghalang tidur (powercfg /requests), Privacy Tweaker, dan export Laporan HTML.",
         },
       ];
 
   const glossary = isEn
     ? [
         ["Grouped App vs PID", "Modern browsers run 15–30 PIDs at once. Grouped mode lets you end the entire app cleanly instead of killing only one background tab."],
-        ["BLAKE3 Hashing", "Ultra-fast cryptographic hash used by Rust to verify byte-for-byte duplicate files and file integrity."],
-        ["Authenticode Signature", "Windows digital certificate proving an executable comes from a verified publisher and hasn't been tampered with."],
-        ["Administrator Mode", "Required only for system-wide actions like C:\\Windows\\Temp, BitLocker, HKLM Startup deletion, and Windows Firewall rules."],
+        ["File Lock Hunter (Restart Manager)", "Uses native Windows rstrtmgr.dll to find which process is locking a file or folder so you can unlock it safely without rebooting."],
+        ["DNS Speed Switcher & Hosts Shield", "Parallel UDP DNS benchmark finds the lowest-latency DNS (Cloudflare/AdGuard/Quad9) while Hosts Shield flags suspicious domain redirects or antivirus blocks."],
+        ["Insomnia / Wake-Lock Detective", "Inspects active Windows powercfg /requests entries to show which app or audio/network driver is preventing your laptop from sleeping."],
+        ["Administrator Mode", "Required only for system-wide actions like C:\\Windows\\Temp, BitLocker, NVMe raw SMART, DNS switching, hosts cleaning, wake-locks, and Firewall rules."],
       ]
     : [
         ["Grup Aplikasi vs PID", "Browser modern (Brave/Chrome) menjalankan 15–30 PID sekaligus. Mode Grup menutup seluruh jendela aplikasi sekaligus, bukan cuma 1 tab."],
-        ["BLAKE3 Hashing", "Algoritma hash kriptografi super cepat di Rust untuk memastikan file duplikat benar-benar identik 100%."],
-        ["Authenticode Signature", "Tanda tangan digital Windows yang membuktikan file `.exe` berasal dari penerbit resmi dan tidak dimodifikasi."],
-        ["Mode Administrator", "Hanya dibutuhkan untuk aksi sistem seperti membersihkan C:\\Windows\\Temp, cek BitLocker, hapus startup HKLM, dan blokir Firewall."],
+        ["File Lock Hunter (Restart Manager)", "Memakai Win32 rstrtmgr.dll native untuk mencari proses yang mengunci file/folder agar bisa dibuka kuncinya tanpa perlu restart."],
+        ["DNS Switcher & Hosts Shield", "Menguji ping DNS paralel (Cloudflare/AdGuard/Quad9) dan mendeteksi pembajakan domain atau blokir antivirus di file hosts Windows."],
+        ["Detektif Insomnia (Wake-Lock)", "Memeriksa daftar powercfg /requests Windows untuk mengetahui aplikasi atau driver yang menahan layar nyala / laptop gagal tidur."],
+        ["Mode Administrator", "Hanya dibutuhkan untuk aksi sistem seperti C:\\Windows\\Temp, BitLocker, Jam Nyala NVMe, ganti DNS, bersih hosts, wake-lock, dan aturan Firewall."],
       ];
 
   const shortcuts = [
@@ -150,7 +172,8 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
             <div>
               <div className="font-semibold text-slate-100">{updateInfo.message}</div>
               <div className="text-slate-400 text-[11px]">
-                Terpasang: v{updateInfo.currentVersion} &middot; Terbaru: v{updateInfo.latestVersion}
+                {isEn ? "Installed" : "Terpasang"}: v{updateInfo.currentVersion} &middot;{" "}
+                {isEn ? "Latest" : "Terbaru"}: v{updateInfo.latestVersion}
               </div>
             </div>
           </div>
@@ -160,7 +183,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
             }
             className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold cursor-pointer"
           >
-            Buka Releases &rarr;
+            {isEn ? "Open Releases" : "Buka Releases"} &rarr;
           </button>
         </div>
       )}
@@ -216,14 +239,36 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         </div>
       </div>
 
-      {/* Open Source Links Footer */}
+      {/* Open Source Links & Community Downloads Footer */}
       <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-3">
           <img src="/logo.png" alt="MyDevice" className="w-8 h-8 object-contain" />
           <div>
-            <div className="font-bold text-slate-100">MyDevice v2.8.2 — Open Source (MIT License)</div>
+            <div className="font-bold text-slate-100 flex flex-wrap items-center gap-2">
+              <span>MyDevice v3.0.0 — Open Source (MIT License)</span>
+              {communityStats && (
+                <>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">
+                    <Download className="w-3 h-3" />
+                    {communityStats.totalDownloads.toLocaleString()}{" "}
+                    {isEn ? "GitHub Downloads" : "Unduhan GitHub"}
+                  </span>
+                  {communityStats.stars > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-semibold">
+                      <Star className="w-3 h-3" />
+                      {communityStats.stars.toLocaleString()} Stars
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
             <div className="text-[11px] text-slate-400">
               Built with Rust &amp; Tauri v2 by Mosyahi &middot; 100% local, zero telemetry
+              {communityStats && communityStats.releasesCount > 0
+                ? isEn
+                  ? ` · ${communityStats.releasesCount} public releases`
+                  : ` · ${communityStats.releasesCount} rilis publik`
+                : ""}
             </div>
           </div>
         </div>

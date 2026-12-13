@@ -1,4 +1,5 @@
 use crate::history::TelemetryHistoryStore;
+use crate::i18n::{is_en, tr};
 use crate::models::{
     BatteryQuickInfo, DiskEntry, GpuMetric, HistoryPoint, ProcessEntry, RamTrimResult,
     SystemSnapshot, TempReading,
@@ -33,6 +34,7 @@ pub struct MonitorState {
     pub prev_pid_other_io: HashMap<u32, u64>,
     pub last_bandwidth_sample: Instant,
     pub last_net_refresh: Instant,
+    pub last_cpu_refresh: Instant,
     pub last_process_refresh: Instant,
     pub last_disk_list_refresh: Instant,
     pub last_components_refresh: Instant,
@@ -68,6 +70,7 @@ impl MonitorState {
             prev_pid_other_io: HashMap::new(),
             last_bandwidth_sample: now,
             last_net_refresh: now,
+            last_cpu_refresh: now,
             last_process_refresh: now,
             last_disk_list_refresh: now,
             last_components_refresh: now,
@@ -93,6 +96,7 @@ impl MonitorState {
     pub fn ensure_initialized(&mut self) {
         if !self.initialized {
             self.sys.refresh_cpu_all();
+            self.last_cpu_refresh = Instant::now();
             self.sys.refresh_memory();
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
@@ -162,11 +166,23 @@ pub fn check_is_admin() -> bool {
 pub fn sanitize_ps_error(raw: &str) -> String {
     let lower = raw.to_lowercase();
     if lower.contains("canceled by the user") || lower.contains("cancelled by the user") || lower.contains("1223") {
-        return "Permintaan dibatalkan oleh pengguna.".to_string();
+        return tr(
+            "Permintaan dibatalkan oleh pengguna.",
+            "Request cancelled by user.",
+        )
+        .to_string();
     }
     if lower.contains("access is denied") || lower.contains("unauthorizedaccess") {
-        return "Akses ditolak. Jalankan MyDevice sebagai Administrator untuk tindakan ini.".to_string();
+        return tr(
+            "Akses ditolak. Jalankan MyDevice sebagai Administrator untuk tindakan ini.",
+            "Access denied. Run MyDevice as Administrator for this action.",
+        )
+        .to_string();
     }
+    let fallback = tr(
+        "Terjadi kesalahan saat menjalankan perintah sistem.",
+        "An error occurred while running a system command.",
+    );
     let first_line = raw
         .lines()
         .map(|l| l.trim())
@@ -176,7 +192,7 @@ pub fn sanitize_ps_error(raw: &str) -> String {
                 && !l.starts_with("+ ")
                 && !l.starts_with("~~~")
         })
-        .unwrap_or("Terjadi kesalahan saat menjalankan perintah sistem.");
+        .unwrap_or(fallback);
     let cleaned = first_line
         .split_once(':')
         .map(|(_, rhs)| rhs.trim())
@@ -227,9 +243,41 @@ pub fn run_hidden_powershell(script: &str) -> Result<String, String> {
     }
 }
 
-/// Executes a PowerShell script safely passing untrusted data via stdin (zero string interpolation / injection risk).
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Executes a PowerShell script safely passing untrusted UTF-8 data via ASCII-Base64 stdin on a
+/// dedicated writer thread (eliminates Windows PowerShell 5.1 OEM codepage corruption AND 4 KB pipe deadlocks).
+/// Scripts receive `$__md_payload` (full decoded UTF-8 string) and `$__md_lines` (string[] split by newline).
 pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Result<String, String> {
-    let full_script = format!("{PS_UTF8_PREAMBLE}{script}");
+    const PAYLOAD_DECODER: &str =
+        "$__md_b64 = (@($input) -join '').Trim(); \
+         $__md_payload = if ($__md_b64.Length -gt 0) { \
+           [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($__md_b64)) \
+         } else { '' }; \
+         $__md_lines = if ($__md_payload.Length -gt 0) { @($__md_payload -split \"`r?`n\") } else { @() }; ";
+    let full_script = format!("{PS_UTF8_PREAMBLE}{PAYLOAD_DECODER}{script}");
     let mut cmd = Command::new("powershell");
     cmd.args([
         "-NoProfile",
@@ -249,13 +297,20 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
         .spawn()
         .map_err(|e| format!("Gagal memulai PowerShell: {e}"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_data.as_bytes());
-    }
+    let b64_bytes = base64_encode(stdin_data.as_bytes()).into_bytes();
+    let writer_handle = child.stdin.take().map(|mut stdin| {
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&b64_bytes);
+            drop(stdin);
+        })
+    });
 
     let output = child
         .wait_with_output()
         .map_err(|e| format!("Gagal menunggu PowerShell: {e}"))?;
+    if let Some(h) = writer_handle {
+        let _ = h.join();
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -266,7 +321,7 @@ pub fn run_hidden_powershell_with_stdin(script: &str, stdin_data: &str) -> Resul
         Err(if stderr.is_empty() {
             "PowerShell gagal tanpa pesan error".to_string()
         } else {
-            stderr
+            sanitize_ps_error(&stderr)
         })
     }
 }
@@ -345,7 +400,12 @@ pub fn capture_snapshot(state: &Mutex<MonitorState>) -> Result<SystemSnapshot, S
         guard.has_nvidia_smi = flag;
     }
 
-    guard.sys.refresh_cpu_usage();
+    // Enforce >= 700ms interval between sysinfo CPU refreshes to prevent sub-quantum 100% spike artifacts
+    // when the 3s tray thread, Dashboard poll, Mini HUD, or DiagnoseModal overlap.
+    if guard.last_cpu_refresh.elapsed().as_millis() >= 700 {
+        guard.sys.refresh_cpu_usage();
+        guard.last_cpu_refresh = Instant::now();
+    }
     guard.sys.refresh_memory();
     // Prune exited processes (prevents Windows HANDLE leak & stale process_count) and capture exe paths once
     guard.sys.refresh_processes_specifics(
@@ -641,6 +701,7 @@ const PROTECTED_SYSTEM_PROCS: &[&str] = &[
     "dwm.exe",
     "svchost.exe",
     "explorer.exe",
+    "mydevice.exe",
 ];
 
 fn is_protected_system_proc(name: &str) -> bool {
@@ -648,16 +709,49 @@ fn is_protected_system_proc(name: &str) -> bool {
     PROTECTED_SYSTEM_PROCS.contains(&lower.as_str())
 }
 
+fn is_shared_webview_runtime(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("msedgewebview2.exe")
+}
+
+/// Returns true if `pid` is MyDevice itself or any child/descendant process (e.g. its own WebView2 renderer).
+fn is_self_or_descendant_pid(sys: &System, pid: u32) -> bool {
+    let self_pid = std::process::id();
+    if pid == self_pid {
+        return true;
+    }
+    let mut cursor = Pid::from_u32(pid);
+    for _ in 0..16 {
+        let Some(proc_) = sys.process(cursor) else {
+            break;
+        };
+        let Some(parent) = proc_.parent() else {
+            break;
+        };
+        if parent.as_u32() == self_pid {
+            return true;
+        }
+        if parent == cursor {
+            break;
+        }
+        cursor = parent;
+    }
+    false
+}
+
 pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: bool) -> Result<String, String> {
     if pid <= 4 {
-        return Err("Proses sistem kritis Windows tidak boleh dihentikan.".to_string());
+        return Err(tr(
+            "Proses sistem kritis Windows tidak boleh dihentikan.",
+            "Critical Windows system processes cannot be terminated.",
+        )
+        .to_string());
     }
 
-    // Look up the process name first to prevent killing critical Windows system processes even as Administrator
-    let resolved_name = {
+    // Look up the process name first to prevent killing critical Windows system processes or MyDevice's own WebView2 UI
+    let (resolved_name, is_own_ui) = {
         let mut guard = state
             .lock()
-            .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+            .map_err(|_| tr("Gagal mengunci state monitor", "Failed to lock monitor state").to_string())?;
         guard.ensure_initialized();
         guard.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -668,18 +762,35 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
                 .with_disk_usage()
                 .with_exe(UpdateKind::OnlyIfNotSet),
         );
-        guard
+        let own = is_self_or_descendant_pid(&guard.sys, pid);
+        let name = guard
             .sys
             .process(Pid::from_u32(pid))
-            .map(|p| p.name().to_string_lossy().to_string())
+            .map(|p| p.name().to_string_lossy().to_string());
+        (name, own)
     };
+
+    if is_own_ui {
+        return Err(tr(
+            "Proses ini milik jendela MyDevice sendiri (WebView2) dan dilindungi agar aplikasi tidak blank.",
+            "This process belongs to MyDevice's own UI window (WebView2) and is protected to prevent a blank screen.",
+        )
+        .to_string());
+    }
 
     if let Some(ref name) = resolved_name {
         if is_protected_system_proc(name) {
-            return Err(format!(
-                "'{}' (PID {}) adalah proses sistem kritis Windows dan dilindungi agar tidak dimatikan.",
-                name, pid
-            ));
+            return Err(if is_en() {
+                format!(
+                    "'{}' (PID {}) is a critical Windows system process and is protected from termination.",
+                    name, pid
+                )
+            } else {
+                format!(
+                    "'{}' (PID {}) adalah proses sistem kritis Windows dan dilindungi agar tidak dimatikan.",
+                    name, pid
+                )
+            });
         }
     }
 
@@ -688,18 +799,30 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
         cmd.args(["/F", "/T", "/PID", &pid.to_string()]);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
-        let out = cmd
-            .output()
-            .map_err(|e| format!("Gagal menjalankan taskkill: {e}"))?;
+        let out = cmd.output().map_err(|e| {
+            if is_en() {
+                format!("Failed to execute taskkill: {e}")
+            } else {
+                format!("Gagal menjalankan taskkill: {e}")
+            }
+        })?;
         if out.status.success() {
-            return Ok(format!(
-                "Proses PID {} beserta seluruh sub-prosesnya berhasil dihentikan.",
-                pid
-            ));
+            return Ok(if is_en() {
+                format!("Process PID {} and all child processes terminated.", pid)
+            } else {
+                format!(
+                    "Proses PID {} beserta seluruh sub-prosesnya berhasil dihentikan.",
+                    pid
+                )
+            });
         } else {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(if err.is_empty() {
-                format!("Gagal menghentikan tree PID {}. Coba jalankan sebagai Admin.", pid)
+                if is_en() {
+                    format!("Failed to terminate PID {} tree. Try running as Administrator.", pid)
+                } else {
+                    format!("Gagal menghentikan tree PID {}. Coba jalankan sebagai Admin.", pid)
+                }
             } else {
                 err
             });
@@ -708,20 +831,35 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
 
     let guard = state
         .lock()
-        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        .map_err(|_| tr("Gagal mengunci state monitor", "Failed to lock monitor state").to_string())?;
     let target_pid = Pid::from_u32(pid);
     if let Some(proc_) = guard.sys.process(target_pid) {
         let name = proc_.name().to_string_lossy().to_string();
         if proc_.kill() {
-            Ok(format!("Proses '{}' (PID {}) berhasil dihentikan.", name, pid))
+            Ok(if is_en() {
+                format!("Process '{}' (PID {}) terminated.", name, pid)
+            } else {
+                format!("Proses '{}' (PID {}) berhasil dihentikan.", name, pid)
+            })
         } else {
-            Err(format!(
-                "Gagal menghentikan '{}' (PID {}). Mungkin memerlukan hak Administrator.",
-                name, pid
-            ))
+            Err(if is_en() {
+                format!(
+                    "Failed to terminate '{}' (PID {}). Administrator privileges may be required.",
+                    name, pid
+                )
+            } else {
+                format!(
+                    "Gagal menghentikan '{}' (PID {}). Mungkin memerlukan hak Administrator.",
+                    name, pid
+                )
+            })
         }
     } else {
-        Err(format!("Proses dengan PID {} tidak ditemukan.", pid))
+        Err(if is_en() {
+            format!("Process with PID {} not found.", pid)
+        } else {
+            format!("Proses dengan PID {} tidak ditemukan.", pid)
+        })
     }
 }
 
@@ -729,13 +867,27 @@ pub fn kill_process_by_pid(state: &Mutex<MonitorState>, pid: u32, kill_tree: boo
 pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.contains(['&', '|', ';', '"', '\'', '\n', '\r', '*', '?']) {
-        return Err("Nama proses tidak valid.".into());
+        return Err(tr("Nama proses tidak valid.", "Invalid process name.").into());
+    }
+    if is_shared_webview_runtime(trimmed) {
+        return Err(tr(
+            "'msedgewebview2.exe' adalah runtime UI bersama (termasuk jendela MyDevice sendiri) sehingga tidak boleh ditutup massal agar aplikasi tidak blank.",
+            "'msedgewebview2.exe' is a shared UI runtime (including MyDevice's own window) and cannot be bulk-terminated to prevent a blank screen.",
+        )
+        .into());
     }
     if is_protected_system_proc(trimmed) {
-        return Err(format!(
-            "'{}' adalah proses sistem penting Windows dan dilindungi agar tidak dimatikan massal.",
-            trimmed
-        ));
+        return Err(if is_en() {
+            format!(
+                "'{}' is a critical Windows system process and is protected from bulk termination.",
+                trimmed
+            )
+        } else {
+            format!(
+                "'{}' adalah proses sistem penting Windows dan dilindungi agar tidak dimatikan massal.",
+                trimmed
+            )
+        });
     }
 
     let mut cmd = Command::new("taskkill");
@@ -743,22 +895,30 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Gagal menjalankan taskkill: {e}"))?;
+    let out = cmd.output().map_err(|e| {
+        if is_en() {
+            format!("Failed to execute taskkill: {e}")
+        } else {
+            format!("Gagal menjalankan taskkill: {e}")
+        }
+    })?;
 
     if out.status.success() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let killed_count = stdout.lines().filter(|l| !l.trim().is_empty()).count().max(1);
-        return Ok(format!(
-            "Aplikasi '{}' berhasil ditutup total ({} proses dihentikan).",
-            trimmed, killed_count
-        ));
+        return Ok(if is_en() {
+            format!("Application '{}' closed completely ({} processes terminated).", trimmed, killed_count)
+        } else {
+            format!(
+                "Aplikasi '{}' berhasil ditutup total ({} proses dihentikan).",
+                trimmed, killed_count
+            )
+        });
     }
 
     let mut guard = state
         .lock()
-        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+        .map_err(|_| tr("Gagal mengunci state monitor", "Failed to lock monitor state").to_string())?;
     guard.ensure_initialized();
     guard.sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -778,17 +938,25 @@ pub fn kill_all_processes_by_name(state: &Mutex<MonitorState>, name: &str) -> Re
     }
 
     if killed > 0 {
-        Ok(format!(
-            "Aplikasi '{}' berhasil ditutup ({} proses dihentikan).",
-            trimmed, killed
-        ))
+        Ok(if is_en() {
+            format!("Application '{}' closed ({} processes terminated).", trimmed, killed)
+        } else {
+            format!(
+                "Aplikasi '{}' berhasil ditutup ({} proses dihentikan).",
+                trimmed, killed
+            )
+        })
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if stderr.is_empty() {
-            format!(
-                "Gagal menutup '{}'. Mungkin memerlukan hak Administrator.",
-                trimmed
-            )
+            if is_en() {
+                format!("Failed to close '{}'. Administrator privileges may be required.", trimmed)
+            } else {
+                format!(
+                    "Gagal menutup '{}'. Mungkin memerlukan hak Administrator.",
+                    trimmed
+                )
+            }
         } else {
             stderr
         })
@@ -837,6 +1005,46 @@ pub fn get_telemetry_history(state: &Mutex<MonitorState>, hours: u32) -> Result<
         .lock()
         .map_err(|_| "Gagal mengunci state monitor".to_string())?;
     Ok(guard.history.query_hours(hours))
+}
+
+/// Zero-overhead (< 0.05 ms) Auto-Booster matcher: scans already-refreshed sysinfo processes
+/// for any configured target executable name (refreshes only if stale > 6s, e.g. when hidden in tray).
+pub fn find_running_matching_app(
+    state: &Mutex<MonitorState>,
+    exe_names: &[String],
+) -> Result<Option<String>, String> {
+    if exe_names.is_empty() {
+        return Ok(None);
+    }
+    let targets: Vec<String> = exe_names
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return Ok(None);
+    }
+
+    let mut guard = state
+        .lock()
+        .map_err(|_| "Gagal mengunci state monitor".to_string())?;
+    guard.ensure_initialized();
+    if guard.last_process_refresh.elapsed().as_secs() >= 6 {
+        guard.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        guard.last_process_refresh = Instant::now();
+    }
+
+    for proc_ in guard.sys.processes().values() {
+        let pname = proc_.name().to_string_lossy().to_lowercase();
+        if targets.iter().any(|t| t == &pname) {
+            return Ok(Some(proc_.name().to_string_lossy().to_string()));
+        }
+    }
+    Ok(None)
 }
 
 fn collect_merged_temperatures(guard: &MonitorState) -> Vec<TempReading> {
@@ -929,7 +1137,10 @@ pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMe
 
     // Only refresh PDH & CPU/RAM if dashboard isn't already refreshing them faster
     let refreshed_in_tray = if guard.last_pdh_sample.elapsed().as_millis() >= 2200 {
-        guard.sys.refresh_cpu_usage();
+        if guard.last_cpu_refresh.elapsed().as_millis() >= 2200 {
+            guard.sys.refresh_cpu_usage();
+            guard.last_cpu_refresh = Instant::now();
+        }
         guard.sys.refresh_memory();
         let pdh_sample = guard.pdh.as_mut().map(|p| p.sample());
         if let Some(sample) = pdh_sample {
@@ -1014,4 +1225,27 @@ pub fn sample_tray_live_metric(state: &Mutex<MonitorState>) -> Result<TrayLiveMe
         gpu_percent,
         battery_percent: guard.cached_battery.as_ref().map(|b| b.percent),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_utf8_payload_roundtrips_without_oem_corruption() {
+        let sample = "C:\\Users\\café_日本語\\my app (1).exe";
+        let out = run_hidden_powershell_with_stdin("Write-Output $__md_payload", sample)
+            .expect("PowerShell UTF-8 payload should succeed");
+        assert_eq!(out, sample);
+    }
+
+    #[test]
+    fn protects_self_and_webview2_from_termination() {
+        let state = Mutex::new(MonitorState::new());
+        let err_wv2 = kill_all_processes_by_name(&state, "msedgewebview2.exe").unwrap_err();
+        assert!(err_wv2.contains("msedgewebview2.exe"));
+        assert!(kill_all_processes_by_name(&state, "MyDevice.exe").is_err());
+        assert!(kill_process_by_pid(&state, std::process::id(), false).is_err());
+    }
 }

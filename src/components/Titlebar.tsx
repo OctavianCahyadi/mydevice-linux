@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Minus, Square, Copy, X, Search, Flame, ShieldCheck, Globe } from "lucide-react";
+import { Minus, Square, Copy, X, Search, Flame, ShieldCheck, Globe, Zap } from "lucide-react";
 import type { AppLanguage } from "../types";
 import { t } from "../utils/i18n";
 
@@ -10,6 +10,7 @@ interface TitlebarProps {
   focusMode: boolean;
   onToggleFocusMode: () => void;
   watchdogEnabled: boolean;
+  activeBoostApp?: string | null;
   onOpenCommandPalette: () => void;
 }
 
@@ -19,6 +20,7 @@ export const Titlebar: React.FC<TitlebarProps> = ({
   focusMode,
   onToggleFocusMode,
   watchdogEnabled,
+  activeBoostApp,
   onOpenCommandPalette,
 }) => {
   const [maximized, setMaximized] = useState(false);
@@ -66,11 +68,28 @@ export const Titlebar: React.FC<TitlebarProps> = ({
         </span>
         {watchdogEnabled && (
           <span
-            title="Live Security & Privacy Watchdog aktif di background"
+            title={
+              language === "en"
+                ? "Live Security & Privacy Watchdog active in background"
+                : "Live Security & Privacy Watchdog aktif di background"
+            }
             className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-medium text-emerald-400"
           >
             <ShieldCheck className="w-3 h-3" />
             Guard
+          </span>
+        )}
+        {activeBoostApp && (
+          <span
+            title={
+              language === "en"
+                ? `Auto-Booster active for ${activeBoostApp}`
+                : `Auto-Booster aktif otomatis untuk ${activeBoostApp}`
+            }
+            className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-300"
+          >
+            <Zap className="w-3 h-3" />
+            Boost: {activeBoostApp}
           </span>
         )}
       </div>
@@ -93,7 +112,11 @@ export const Titlebar: React.FC<TitlebarProps> = ({
       <div className="flex items-center gap-1">
         <button
           onClick={onToggleFocusMode}
-          title="Focus / Gaming Mode: High Performance + Mini HUD + senyapkan alert non-kritis"
+          title={
+            language === "en"
+              ? "Focus / Gaming Mode: High Performance + Mini HUD + mute non-critical alerts"
+              : "Focus / Gaming Mode: High Performance + Mini HUD + senyapkan alert non-kritis"
+          }
           className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition cursor-pointer ${
             focusMode
               ? "bg-amber-500/15 text-amber-400 border-amber-500/40"

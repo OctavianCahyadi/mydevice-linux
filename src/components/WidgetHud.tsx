@@ -3,12 +3,26 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Cpu, MemoryStick, ArrowDown, ArrowUp, Maximize2, X, Monitor, HardDrive } from "lucide-react";
 import { api } from "../api";
-import type { SystemSnapshot } from "../types";
+import type { AppLanguage, SystemSnapshot } from "../types";
 import { formatSpeed } from "../utils/format";
+
+function loadInitialLanguage(): AppLanguage {
+  try {
+    const raw = localStorage.getItem("mydevice_settings_v25");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.language === "en") return "en";
+    }
+  } catch {
+    // ignore
+  }
+  return "id";
+}
 
 export const WidgetHud: React.FC = () => {
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
   const [visible, setVisible] = useState(() => !document.hidden);
+  const [language, setLanguage] = useState<AppLanguage>(loadInitialLanguage);
 
   useEffect(() => {
     // Always keep the floating HUD crisp dark regardless of main window theme
@@ -16,6 +30,7 @@ export const WidgetHud: React.FC = () => {
 
     let disposed = false;
     let unlisten: (() => void) | null = null;
+    let unlistenLang: (() => void) | null = null;
 
     const win = getCurrentWebviewWindow();
     win
@@ -37,10 +52,20 @@ export const WidgetHud: React.FC = () => {
       })
       .catch(() => {});
 
+    listen<string>("mydevice://language-changed", (event) => {
+      if (!disposed) setLanguage(event.payload === "en" ? "en" : "id");
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenLang = fn;
+      })
+      .catch(() => {});
+
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", onDocVis);
       if (unlisten) unlisten();
+      if (unlistenLang) unlistenLang();
     };
   }, []);
 
@@ -92,14 +117,14 @@ export const WidgetHud: React.FC = () => {
         <div className="flex items-center gap-1">
           <button
             onClick={() => api.showMainWindow()}
-            title="Buka MyDevice"
+            title={language === "en" ? "Open MyDevice" : "Buka MyDevice"}
             className="p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-white cursor-pointer"
           >
             <Maximize2 className="w-3 h-3" />
           </button>
           <button
             onClick={() => api.setWidgetVisible(false).catch(() => {})}
-            title="Tutup Widget"
+            title={language === "en" ? "Close Widget" : "Tutup Widget"}
             className="p-1 rounded hover:bg-[#1e2636] text-[#95a2b8] hover:text-rose-400 cursor-pointer"
           >
             <X className="w-3 h-3" />

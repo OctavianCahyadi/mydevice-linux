@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { api } from "./api";
 import type {
   AppSettings,
+  AutoBoosterConfig,
   NavTab,
   SystemSnapshot,
   ToastMessage,
@@ -37,9 +38,60 @@ const SettingsModal = lazy(() =>
 const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette }))
 );
+const DiagnoseModal = lazy(() =>
+  import("./components/DiagnoseModal").then((m) => ({ default: m.DiagnoseModal }))
+);
 
 const HISTORY_LIMIT = 45;
 const SETTINGS_KEY = "mydevice_settings_v25";
+const BOOSTER_KEY = "mydevice_booster_v30";
+
+const DEFAULT_BOOSTER_CONFIG: AutoBoosterConfig = {
+  enabled: false,
+  autoHighPerformance: true,
+  autoTrimRam: true,
+  autoShowHud: true,
+  muteAlerts: true,
+  rules: [],
+};
+
+const LEGACY_PRESET_BOOSTER_IDS = new Set([
+  "valorant",
+  "cs2",
+  "dota2",
+  "genshin",
+  "gtav",
+  "pubg",
+  "premiere",
+  "afterfx",
+  "blender",
+  "android_studio",
+  "vs",
+  "obs",
+]);
+
+function loadBoosterConfig(): AutoBoosterConfig {
+  try {
+    const raw = localStorage.getItem(BOOSTER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const rawRules = Array.isArray(parsed?.rules) ? parsed.rules : [];
+      // Remove legacy hardcoded preset apps that the user did not manually add
+      const cleanedRules = rawRules.filter(
+        (r: { id?: string; category?: string }) =>
+          r && (r.category === "custom" || !LEGACY_PRESET_BOOSTER_IDS.has(String(r.id || "")))
+      );
+      return {
+        ...DEFAULT_BOOSTER_CONFIG,
+        ...parsed,
+        rules: cleanedRules,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_BOOSTER_CONFIG;
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "cyan",
@@ -75,10 +127,22 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
+  const [showDiagnose, setShowDiagnose] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [boosterConfig, setBoosterConfig] = useState<AutoBoosterConfig>(loadBoosterConfig);
+  const [activeBoostApp, setActiveBoostApp] = useState<string | null>(null);
   const [windowVisible, setWindowVisible] = useState(() => !document.hidden);
   const prevPowerGuidRef = useRef<string | null>(null);
   const prevWidgetVisibleRef = useRef<boolean>(false);
+  const boostPrevPowerGuidRef = useRef<string | null>(null);
+  const boostPrevWidgetVisibleRef = useRef<boolean>(false);
+  const cpuHighStreakRef = useRef<number>(0);
+  const ramHighStreakRef = useRef<number>(0);
+  const boostMissCountRef = useRef<number>(0);
+  const activeBoostAppRef = useRef<string | null>(null);
+  activeBoostAppRef.current = activeBoostApp;
+  const boosterConfigRef = useRef<AutoBoosterConfig>(boosterConfig);
+  boosterConfigRef.current = boosterConfig;
   const focusBusyRef = useRef<boolean>(false);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
@@ -113,6 +177,21 @@ export default function App() {
     []
   );
 
+  const updateBoosterConfig = useCallback(
+    (updater: AutoBoosterConfig | ((prev: AutoBoosterConfig) => AutoBoosterConfig)) => {
+      setBoosterConfig((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        try {
+          localStorage.setItem(BOOSTER_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     document.documentElement.setAttribute("data-accent", settings.theme);
     document.documentElement.classList.toggle("light-theme", settings.lightMode);
@@ -122,6 +201,12 @@ export default function App() {
   useEffect(() => {
     api.setTrayTempMode(settings.trayTempIcon).catch(() => {});
   }, [settings.trayTempIcon]);
+
+  // Sync active language with Rust backend (Tray menu, Audit/Cleaner descriptions, HTML reports, Mini HUD)
+  useEffect(() => {
+    document.documentElement.lang = settings.language;
+    api.setAppLanguage(settings.language).catch(() => {});
+  }, [settings.language]);
 
   // Stay in sync when user toggles Core Temp mode from System Tray right-click menu
   useEffect(() => {
@@ -171,7 +256,7 @@ export default function App() {
 
   const fireSmartAlert = useCallback(
     (key: string, title: string, body: string) => {
-      if (focusMode) return;
+      if (focusMode || (activeBoostAppRef.current && boosterConfigRef.current.muteAlerts)) return;
       const now = Date.now();
       const last = alertCooldownRef.current[key] || 0;
       if (now - last < 5 * 60 * 1000) return;
@@ -215,8 +300,8 @@ export default function App() {
 
   // Main System Telemetry Polling (auto-throttles in System Tray / minimized state)
   useEffect(() => {
-    // When hidden in tray & Smart Alerts disabled, pause polling completely (0% background wakeups)
-    if (!windowVisible && !settings.alertsEnabled) {
+    // When hidden in tray & both Smart Alerts and Auto-Clean are disabled, pause polling completely (0% background wakeups)
+    if (!windowVisible && !settings.alertsEnabled && !settings.autoCleanEnabled) {
       return;
     }
 
@@ -224,7 +309,9 @@ export default function App() {
     let inFlight = false;
     const effectiveIntervalMs = windowVisible
       ? settings.pollIntervalMs
-      : Math.max(settings.pollIntervalMs, 10000);
+      : settings.alertsEnabled
+      ? Math.max(settings.pollIntervalMs, 10000)
+      : 60000;
 
     const poll = async () => {
       if (inFlight) return;
@@ -246,20 +333,36 @@ export default function App() {
         setNetUpHistory((prev) => [...prev.slice(-(HISTORY_LIMIT - 1)), snap.netTxBytesPerSec]);
 
         const cur = settingsRef.current;
+        const isEn = cur.language === "en";
         if (cur.alertsEnabled) {
+          // Require sustained high usage (2+ ticks RAM, 3+ ticks CPU) so momentary spikes never spam false 100% alerts
           if (snap.memoryPercent >= cur.ramAlertThreshold) {
-            fireSmartAlert(
-              "ram",
-              "Peringatan RAM Tinggi",
-              `Penggunaan RAM mencapai ${snap.memoryPercent.toFixed(0)}%.`
-            );
+            ramHighStreakRef.current += 1;
+            if (ramHighStreakRef.current >= 2) {
+              fireSmartAlert(
+                "ram",
+                isEn ? "High RAM Warning" : "Peringatan RAM Tinggi",
+                isEn
+                  ? `RAM usage stayed at ${snap.memoryPercent.toFixed(0)}%.`
+                  : `Penggunaan RAM bertahan di ${snap.memoryPercent.toFixed(0)}%.`
+              );
+            }
+          } else {
+            ramHighStreakRef.current = 0;
           }
           if (snap.cpuUsage >= cur.cpuAlertThreshold) {
-            fireSmartAlert(
-              "cpu",
-              "Peringatan CPU Tinggi",
-              `Beban CPU mencapai ${snap.cpuUsage.toFixed(0)}%.`
-            );
+            cpuHighStreakRef.current += 1;
+            if (cpuHighStreakRef.current >= 3) {
+              fireSmartAlert(
+                "cpu",
+                isEn ? "Sustained High CPU Warning" : "Peringatan CPU Tinggi Berkelanjutan",
+                isEn
+                  ? `CPU load stayed at ${snap.cpuUsage.toFixed(0)}%.`
+                  : `Beban CPU terus tinggi di ${snap.cpuUsage.toFixed(0)}%.`
+              );
+            }
+          } else {
+            cpuHighStreakRef.current = 0;
           }
           const cDrive = snap.disks.find((d) =>
             d.mountPoint.toUpperCase().startsWith("C:")
@@ -269,16 +372,20 @@ export default function App() {
             if (freeGb < cur.diskLowGbThreshold) {
               fireSmartAlert(
                 "disk_c",
-                "Storage Drive C: Hampir Penuh",
-                `Sisa ruang C: tinggal ${freeGb.toFixed(1)} GB.`
+                isEn ? "Drive C: Running Low" : "Storage Drive C: Hampir Penuh",
+                isEn
+                  ? `Only ${freeGb.toFixed(1)} GB free remaining on Drive C:.`
+                  : `Sisa ruang C: tinggal ${freeGb.toFixed(1)} GB.`
               );
             }
           }
           if (snap.battery && !snap.battery.isCharging && snap.battery.percent <= 15) {
             fireSmartAlert(
               "battery",
-              "Baterai Kritis",
-              `Sisa baterai ${snap.battery.percent}%. Segera sambungkan charger.`
+              isEn ? "Critical Battery" : "Baterai Kritis",
+              isEn
+                ? `Battery at ${snap.battery.percent}%. Plug in your charger soon.`
+                : `Sisa baterai ${snap.battery.percent}%. Segera sambungkan charger.`
             );
           }
         }
@@ -297,11 +404,15 @@ export default function App() {
       active = false;
       clearInterval(interval);
     };
-  }, [settings.pollIntervalMs, settings.alertsEnabled, fireSmartAlert, windowVisible]);
+  }, [settings.pollIntervalMs, settings.alertsEnabled, settings.autoCleanEnabled, fireSmartAlert, windowVisible]);
 
   // Live Security & Privacy Watchdog (20s interval)
   useEffect(() => {
-    if (!settings.watchdogEnabled) return;
+    if (!settings.watchdogEnabled) {
+      knownActivePrivacyRef.current = null;
+      knownStartupsRef.current = null;
+      return;
+    }
     let active = true;
 
     const tickWatchdog = async () => {
@@ -312,7 +423,8 @@ export default function App() {
         ]);
         if (!active) return;
 
-        const nowTime = new Date().toLocaleTimeString("id-ID", { hour12: false });
+        const isEn = settingsRef.current.language === "en";
+        const nowTime = new Date().toLocaleTimeString(isEn ? "en-US" : "id-ID", { hour12: false });
 
         // Only update privacy baseline & diff when the IPC call actually succeeded
         if (priv !== null) {
@@ -325,8 +437,10 @@ export default function App() {
                 const sep = key.indexOf(":");
                 const dev = sep >= 0 ? key.slice(0, sep) : key;
                 const appName = sep >= 0 ? key.slice(sep + 1) : key;
-                const title = `Watchdog: ${dev} Diaktifkan`;
-                const detail = `Aplikasi ${appName} baru saja mulai menggunakan ${dev}.`;
+                const title = isEn ? `Watchdog: ${dev} Activated` : `Watchdog: ${dev} Diaktifkan`;
+                const detail = isEn
+                  ? `Application ${appName} just started using ${dev}.`
+                  : `Aplikasi ${appName} baru saja mulai menggunakan ${dev}.`;
                 setWatchdogEvents((prev) => [
                   { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
                   ...prev.slice(0, 29),
@@ -344,10 +458,16 @@ export default function App() {
           const startupKeys = new Set(startups.map((s) => `${s.name}|${s.command}`));
           if (knownStartupsRef.current !== null) {
             for (const s of startups) {
+              // Ignore MyDevice's own Auto-Start entry so toggling Auto-Start never false-alerts
+              if (s.name.trim().toLowerCase() === "mydevice") continue;
               const k = `${s.name}|${s.command}`;
               if (!knownStartupsRef.current.has(k)) {
-                const title = "Watchdog: Item Startup Baru Terdeteksi";
-                const detail = `${s.name} (${s.scope}) ditambahkan ke ${s.location}`;
+                const title = isEn
+                  ? "Watchdog: New Startup Item Detected"
+                  : "Watchdog: Item Startup Baru Terdeteksi";
+                const detail = isEn
+                  ? `${s.name} (${s.scope}) was added to ${s.location}`
+                  : `${s.name} (${s.scope}) ditambahkan ke ${s.location}`;
                 setWatchdogEvents((prev) => [
                   { id: watchdogIdRef.current++, time: nowTime, severity: "warning", title, detail },
                   ...prev.slice(0, 29),
@@ -372,6 +492,117 @@ export default function App() {
     };
   }, [settings.watchdogEnabled, pushToast]);
 
+  // Auto-Booster / Smart App Rules (6s ultra-lightweight check; zero overhead when disabled)
+  useEffect(() => {
+    const enabledRules = boosterConfig.rules.filter((r) => r.enabled && r.exeName.trim().length > 0);
+    const restoreBoost = async () => {
+      if (!activeBoostAppRef.current) return;
+      const prevApp = activeBoostAppRef.current;
+      activeBoostAppRef.current = null;
+      setActiveBoostApp(null);
+      boostMissCountRef.current = 0;
+      if (boostPrevPowerGuidRef.current) {
+        await api.setPowerPlan(boostPrevPowerGuidRef.current).catch(() => {});
+        boostPrevPowerGuidRef.current = null;
+      }
+      if (!boostPrevWidgetVisibleRef.current) {
+        await api.setWidgetVisible(false).catch(() => {});
+      }
+      const isEn = settingsRef.current.language === "en";
+      pushToast(
+        "info",
+        isEn
+          ? `Auto-Booster ended (${prevApp} closed) — Power Plan & HUD restored.`
+          : `Auto-Booster selesai (${prevApp} ditutup) — Power Plan & HUD dikembalikan.`
+      );
+    };
+
+    if (!boosterConfig.enabled || enabledRules.length === 0) {
+      if (activeBoostAppRef.current) {
+        restoreBoost();
+      }
+      return;
+    }
+
+    let active = true;
+    let busy = false;
+    const exeList = enabledRules.map((r) => r.exeName.trim());
+
+    const tickBooster = async () => {
+      if (busy || !active) return;
+      busy = true;
+      try {
+        const matchedExe = await api.findRunningMatchingApp(exeList);
+        if (!active) return;
+
+        if (matchedExe) {
+          boostMissCountRef.current = 0;
+          if (!activeBoostAppRef.current) {
+            const matchedRule = enabledRules.find(
+              (r) => r.exeName.trim().toLowerCase() === matchedExe.toLowerCase()
+            );
+            const displayLabel = matchedRule?.label || matchedExe;
+            activeBoostAppRef.current = displayLabel;
+            setActiveBoostApp(displayLabel);
+
+            const cfg = boosterConfigRef.current;
+            const [plans, wasWidgetOpen] = await Promise.all([
+              cfg.autoHighPerformance ? api.getPowerPlans().catch(() => []) : Promise.resolve([]),
+              cfg.autoShowHud ? api.isWidgetVisible().catch(() => false) : Promise.resolve(true),
+            ]);
+            if (!active) return;
+            boostPrevWidgetVisibleRef.current = wasWidgetOpen;
+
+            if (cfg.autoHighPerformance && plans.length > 0) {
+              const curr = plans.find((p) => p.isActive);
+              if (curr) boostPrevPowerGuidRef.current = curr.guid;
+              const high =
+                plans.find((p) => p.guid.toLowerCase() === "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") ||
+                plans.find((p) => p.guid.toLowerCase() === "e9a42b02-d5df-448d-aa00-03f14749eb61") ||
+                plans.find((p) => p.name.toLowerCase().includes("high"));
+              if (high && !high.isActive) {
+                await api.setPowerPlan(high.guid).catch(() => {});
+                if (!active) return;
+              }
+            }
+            if (cfg.autoTrimRam) {
+              await api.trimRam().catch(() => {});
+              if (!active) return;
+            }
+            if (cfg.autoShowHud) {
+              await api.setWidgetVisible(true).catch(() => {});
+              if (!active) return;
+            }
+
+            const isEn = settingsRef.current.language === "en";
+            const msg = isEn
+              ? `Auto-Booster activated for ${displayLabel}!`
+              : `Auto-Booster aktif otomatis untuk ${displayLabel}!`;
+            pushToast("success", msg);
+            api.sendNotification("MyDevice Auto-Booster", msg).catch(() => {});
+          }
+        } else if (activeBoostAppRef.current) {
+          // 2 consecutive misses (~12s grace period) avoids flickering during game launcher handoff
+          boostMissCountRef.current += 1;
+          if (boostMissCountRef.current >= 2) {
+            await restoreBoost();
+          }
+        }
+      } catch {
+        // ignore transient IPC errors
+      } finally {
+        busy = false;
+      }
+    };
+
+    tickBooster();
+    const timer = setInterval(tickBooster, 6000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [boosterConfig.enabled, boosterConfig.rules, pushToast]);
+
   const handleRestartAdmin = async () => {
     try {
       const res = await api.runQuickAction("restart_as_admin");
@@ -392,7 +623,17 @@ export default function App() {
   const handleToggleWidget = async () => {
     try {
       const open = await api.toggleWidget();
-      pushToast("info", open ? "Mini HUD Widget ditampilkan." : "Mini HUD Widget disembunyikan.");
+      const isEn = settingsRef.current.language === "en";
+      pushToast(
+        "info",
+        open
+          ? isEn
+            ? "Mini HUD Widget shown."
+            : "Mini HUD Widget ditampilkan."
+          : isEn
+          ? "Mini HUD Widget hidden."
+          : "Mini HUD Widget disembunyikan."
+      );
     } catch (e) {
       pushToast("error", String(e));
     }
@@ -401,6 +642,7 @@ export default function App() {
   const handleToggleFocusMode = async () => {
     if (focusBusyRef.current) return;
     focusBusyRef.current = true;
+    const isEn = settingsRef.current.language === "en";
     try {
       if (!focusMode) {
         const [plans, wasWidgetOpen] = await Promise.all([
@@ -410,7 +652,11 @@ export default function App() {
         prevWidgetVisibleRef.current = wasWidgetOpen;
         const current = plans.find((p) => p.isActive);
         if (current) prevPowerGuidRef.current = current.guid;
-        const high = plans.find((p) => p.name.toLowerCase().includes("high"));
+        // Match official High Performance or Ultimate Performance GUIDs first (works on non-English Windows)
+        const high =
+          plans.find((p) => p.guid.toLowerCase() === "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") ||
+          plans.find((p) => p.guid.toLowerCase() === "e9a42b02-d5df-448d-aa00-03f14749eb61") ||
+          plans.find((p) => p.name.toLowerCase().includes("high"));
         let switchedHigh = false;
         if (high) {
           await api
@@ -425,7 +671,11 @@ export default function App() {
         pushToast(
           "success",
           switchedHigh
-            ? "Focus / Gaming Mode aktif: High Performance, Mini HUD terbuka, alert non-kritis diredam."
+            ? isEn
+              ? "Focus / Gaming Mode enabled: High Performance, Mini HUD open, non-critical alerts muted."
+              : "Focus / Gaming Mode aktif: High Performance, Mini HUD terbuka, alert non-kritis diredam."
+            : isEn
+            ? "Focus / Gaming Mode enabled: Mini HUD open & non-critical alerts muted (High Performance plan not available on this device)."
             : "Focus / Gaming Mode aktif: Mini HUD terbuka & alert non-kritis diredam (Power Plan High Performance tidak tersedia di perangkat ini)."
         );
       } else {
@@ -437,7 +687,12 @@ export default function App() {
           await api.setWidgetVisible(false).catch(() => {});
         }
         setFocusMode(false);
-        pushToast("info", "Focus / Gaming Mode dimatikan, Power Plan & Mini HUD dikembalikan.");
+        pushToast(
+          "info",
+          isEn
+            ? "Focus / Gaming Mode disabled; Power Plan & Mini HUD restored."
+            : "Focus / Gaming Mode dimatikan, Power Plan & Mini HUD dikembalikan."
+        );
       }
     } catch (e) {
       pushToast("error", String(e));
@@ -550,6 +805,7 @@ export default function App() {
         focusMode={focusMode}
         onToggleFocusMode={handleToggleFocusMode}
         watchdogEnabled={settings.watchdogEnabled}
+        activeBoostApp={activeBoostApp}
         onOpenCommandPalette={() => setShowPalette(true)}
       />
 
@@ -584,6 +840,7 @@ export default function App() {
                 onNavigate={setActiveTab}
                 onToggleFocusMode={handleToggleFocusMode}
                 onTrimRam={handleTrimRam}
+                onOpenDiagnose={() => setShowDiagnose(true)}
                 compactMode={settings.compactMode}
                 onToggleCompactMode={() =>
                   updateSettings({ ...settings, compactMode: !settings.compactMode })
@@ -605,15 +862,26 @@ export default function App() {
                   onToast={pushToast}
                 />
               )}
-              {activeTab === "storage" && <StoragePage onToast={pushToast} />}
+              {activeTab === "storage" && (
+                <StoragePage language={settings.language} onToast={pushToast} />
+              )}
               {activeTab === "security" && (
                 <SecurityPage
+                  language={settings.language}
                   watchdogEvents={watchdogEvents}
                   onClearWatchdog={() => setWatchdogEvents([])}
                   onToast={pushToast}
                 />
               )}
-              {activeTab === "tools" && <ToolsPage onToast={pushToast} />}
+              {activeTab === "tools" && (
+                <ToolsPage
+                  language={settings.language}
+                  boosterConfig={boosterConfig}
+                  activeBoostApp={activeBoostApp}
+                  onUpdateBooster={updateBoosterConfig}
+                  onToast={pushToast}
+                />
+              )}
               {activeTab === "help" && (
                 <HelpPage language={settings.language} onToast={pushToast} />
               )}
@@ -642,6 +910,7 @@ export default function App() {
             onNavigate={setActiveTab}
             onQuickAction={handleQuickAction}
             onTrimRam={handleTrimRam}
+            onOpenDiagnose={() => setShowDiagnose(true)}
             onExportReport={() =>
               api
                 .exportHealthReport()
@@ -660,6 +929,18 @@ export default function App() {
             onToggleLightMode={() =>
               updateSettings({ ...settings, lightMode: !settings.lightMode })
             }
+          />
+        </Suspense>
+      )}
+
+      {showDiagnose && (
+        <Suspense fallback={null}>
+          <DiagnoseModal
+            language={settings.language}
+            onClose={() => setShowDiagnose(false)}
+            onNavigate={setActiveTab}
+            onTrimRam={handleTrimRam}
+            onToast={pushToast}
           />
         </Suspense>
       )}

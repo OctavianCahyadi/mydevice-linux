@@ -15,6 +15,7 @@ import {
   Shield,
   CornerDownLeft,
   MemoryStick,
+  Stethoscope,
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 
@@ -33,6 +34,7 @@ interface CommandPaletteProps {
   onNavigate: (tab: NavTab) => void;
   onQuickAction: (action: string) => void;
   onTrimRam: () => void;
+  onOpenDiagnose: () => void;
   onExportReport: () => void;
   onToggleFocus: () => void;
   onToggleWidget: () => void;
@@ -45,6 +47,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onNavigate,
   onQuickAction,
   onTrimRam,
+  onOpenDiagnose,
   onExportReport,
   onToggleFocus,
   onToggleWidget,
@@ -59,10 +62,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     () => [
       { id: "nav_dash", label: en ? "Open System Overview (Dashboard)" : "Buka System Overview (Dashboard)", category: en ? "Navigation" : "Navigasi", keywords: "home dashboard overview cpu ram", icon: Activity, run: () => onNavigate("dashboard") },
       { id: "nav_proc", label: en ? "Open Process Manager & Dev Port Killer" : "Buka Process Manager & Dev Port Killer", category: en ? "Navigation" : "Navigasi", keywords: "task manager kill port 3000 5173 brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
-      { id: "nav_stor", label: en ? "Open Storage, Treemap & Cleaner" : "Buka Storage, Treemap & Cleaner", category: en ? "Navigation" : "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps", icon: HardDrive, run: () => onNavigate("storage") },
-      { id: "nav_sec", label: en ? "Open Security Center, Firewall & LAN" : "Buka Security Center, Firewall & LAN", category: en ? "Navigation" : "Navigasi", keywords: "security defender firewall port wifi lan privacy", icon: ShieldCheck, run: () => onNavigate("security") },
-      { id: "nav_tools", label: en ? "Open System Tools, SSD & Privacy Tweaker" : "Buka System Tools, SSD & Privacy Tweaker", category: en ? "Navigation" : "Navigasi", keywords: "ssd smart battery power plan privacy telemetry", icon: Wrench, run: () => onNavigate("tools") },
+      { id: "nav_stor", label: en ? "Open Storage, Cleaner, File Lock & Winget Updater" : "Buka Storage, Cleaner, Pengunci File & Winget Updater", category: en ? "Navigation" : "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps file lock unlock winget update", icon: HardDrive, run: () => onNavigate("storage") },
+      { id: "nav_sec", label: en ? "Open Security Center, DNS Switcher & Hosts Shield" : "Buka Security Center, DNS Switcher & Hosts Shield", category: en ? "Navigation" : "Navigasi", keywords: "security defender firewall port wifi lan privacy dns cloudflare adguard hosts hijack", icon: ShieldCheck, run: () => onNavigate("security") },
+      { id: "nav_tools", label: en ? "Open System Tools, Auto-Booster, Wattage & Wake-Lock" : "Buka System Tools, Auto-Booster, Daya Watt & Wake-Lock", category: en ? "Navigation" : "Navigasi", keywords: "ssd smart battery watt power plan privacy telemetry auto booster game rules insomnia sleep wake lock", icon: Wrench, run: () => onNavigate("tools") },
       { id: "nav_help", label: en ? "Open Help, Guide & Tutorial" : "Buka Bantuan, Panduan & Tutorial", category: en ? "Navigation" : "Navigasi", keywords: "help tutorial faq guide shortcut github", icon: HelpCircle, run: () => onNavigate("help") },
+      { id: "act_diag", label: en ? 'Quick Diagnose: "Why Is My Laptop Slow / Hot?"' : 'Diagnosa Cepat: "Kenapa Laptop Lemot / Panas?"', category: en ? "Quick Action" : "Aksi Cepat", keywords: "diagnose diagnosa lemot panas slow hot lag bottleneck", icon: Stethoscope, run: onOpenDiagnose },
       { id: "act_ram", label: en ? "Safe RAM Trim (Free Idle Working Sets)" : "Trim RAM Aman (Bebaskan Memori Mengendap)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "ram trim memory free clean boost working set", icon: MemoryStick, run: onTrimRam },
       { id: "act_focus", label: en ? "Toggle Focus / Gaming Mode" : "Toggle Focus / Gaming Mode", category: en ? "Quick Action" : "Aksi Cepat", keywords: "focus gaming high performance hud", icon: Flame, run: onToggleFocus },
       { id: "act_widget", label: en ? "Toggle Mini Floating HUD Widget" : "Toggle Mini Floating HUD Widget", category: en ? "Quick Action" : "Aksi Cepat", keywords: "widget hud overlay floating", icon: PictureInPicture2, run: onToggleWidget },
@@ -71,7 +75,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: "act_rep", label: en ? "Export Device Health Report (HTML)" : "Export Device Health Report (HTML)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "export report html laporan kesehatan", icon: FileDown, run: onExportReport },
       { id: "act_theme", label: en ? "Switch Dark Mode / Light Mode" : "Ganti Dark Mode / Light Mode", category: en ? "Appearance" : "Tampilan", keywords: "theme dark light mode warna", icon: Sun, run: onToggleLightMode },
     ],
-    [en, onNavigate, onQuickAction, onTrimRam, onExportReport, onToggleFocus, onToggleWidget, onToggleLightMode]
+    [en, onNavigate, onQuickAction, onTrimRam, onOpenDiagnose, onExportReport, onToggleFocus, onToggleWidget, onToggleLightMode]
   );
 
   const filtered = useMemo(() => {
@@ -137,8 +141,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               en
-                ? "Type a command, feature, or page (e.g. trim, port, flush, focus, help)..."
-                : "Ketik perintah, fitur, atau halaman (misal: trim, port, flush, focus, help)..."
+                ? "Type a command, feature, or page (e.g. diagnose, lock, winget, dns, hosts, booster, sleep)..."
+                : "Ketik perintah, fitur, atau halaman (misal: diagnosa, lock, winget, dns, hosts, booster, tidur)..."
             }
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
           />

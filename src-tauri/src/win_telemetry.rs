@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 mod imp {
+    use crate::i18n::{is_en, tr};
     use crate::models::BatteryQuickInfo;
     use std::collections::HashMap;
     use std::ffi::c_void;
@@ -68,6 +69,25 @@ mod imp {
         fn GetLastError() -> u32;
         fn SetLastError(dw_err_code: u32);
         fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *mut c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn DeviceIoControl(
+            h_device: *mut c_void,
+            dw_io_control_code: u32,
+            lp_in_buffer: *mut c_void,
+            n_in_buffer_size: u32,
+            lp_out_buffer: *mut c_void,
+            n_out_buffer_size: u32,
+            lp_bytes_returned: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
     }
 
     const TOKEN_QUERY: u32 = 0x0008;
@@ -184,14 +204,28 @@ mod imp {
                 // S_OK (0) or E_UNEXPECTED (0x8000FFFF when already empty)
                 if hr == 0 || hr == -2147418113 {
                     Ok(())
+                } else if is_en() {
+                    Err(format!("Failed to empty Recycle Bin (HRESULT 0x{:08X}).", hr as u32))
                 } else {
                     Err(format!("Gagal mengosongkan Recycle Bin (HRESULT 0x{:08X}).", hr as u32))
                 }
             })
-            .map_err(|e| format!("Gagal memulai thread Recycle Bin: {e}"))?;
+            .map_err(|e| {
+                if is_en() {
+                    format!("Failed to start Recycle Bin thread: {e}")
+                } else {
+                    format!("Gagal memulai thread Recycle Bin: {e}")
+                }
+            })?;
         handle
             .join()
-            .map_err(|_| "Thread Recycle Bin berhenti mendadak.".to_string())?
+            .map_err(|_| {
+                tr(
+                    "Thread Recycle Bin berhenti mendadak.",
+                    "Recycle Bin worker thread terminated unexpectedly.",
+                )
+                .to_string()
+            })?
     }
 
     fn run_shell_execute_sta(op: &str, file: &str, params: Option<&str>) -> Result<(), (isize, u32)> {
@@ -240,7 +274,13 @@ mod imp {
     pub fn shell_execute_open_with_args(target: &str, args: Option<&str>) -> Result<(), String> {
         run_shell_execute_sta("open", target, args).map_err(|(res, err)| {
             if err == 1223 || res == 5 {
-                "Permintaan dibatalkan oleh pengguna atau akses ditolak.".into()
+                tr(
+                    "Permintaan dibatalkan oleh pengguna atau akses ditolak.",
+                    "Request cancelled by user or access denied.",
+                )
+                .into()
+            } else if is_en() {
+                format!("Failed to open '{}' (ShellExecute code {}).", target, res)
             } else {
                 format!("Gagal membuka '{}' (kode ShellExecute {}).", target, res)
             }
@@ -251,12 +291,18 @@ mod imp {
     pub fn shell_execute_runas_with_args(exe_path: &str, args: Option<&str>) -> Result<(), String> {
         run_shell_execute_sta("runas", exe_path, args).map_err(|(res, err)| {
             if err == 1223 || res == 5 {
-                "Permintaan Administrator dibatalkan oleh pengguna.".into()
-            } else {
-                format!(
-                    "Gagal membuka ulang sebagai Administrator (kode {}).",
-                    if err != 0 { err as isize } else { res }
+                tr(
+                    "Permintaan Administrator dibatalkan oleh pengguna.",
+                    "Administrator elevation cancelled by user.",
                 )
+                .into()
+            } else {
+                let code = if err != 0 { err as isize } else { res };
+                if is_en() {
+                    format!("Failed to relaunch as Administrator (code {}).", code)
+                } else {
+                    format!("Gagal membuka ulang sebagai Administrator (kode {}).", code)
+                }
             }
         })
     }
@@ -795,10 +841,183 @@ mod imp {
             }
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Native Win32 NVMe S.M.A.R.T. Health Log Page (0x02) via IOCTL_STORAGE_QUERY_PROPERTY
+    // Recovers Power-On Hours / Temp / Wear on NVMe drives where WMI returns null/0.
+    // -------------------------------------------------------------------------
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct NvmeSmartFallback {
+        pub temperature_c: Option<i32>,
+        pub wear_percent: Option<u32>,
+        pub power_on_hours: Option<u64>,
+        pub media_errors: Option<u64>,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct StorageProtocolSpecificData {
+        protocol_type: u32,
+        data_type: u32,
+        protocol_data_request_value: u32,
+        protocol_data_request_sub_value: u32,
+        protocol_data_offset: u32,
+        protocol_data_length: u32,
+        fixed_protocol_return_data: u32,
+        protocol_data_request_sub_value_2: u32,
+        protocol_data_request_sub_value_3: u32,
+        protocol_data_request_sub_value_4: u32,
+    }
+
+    #[repr(C)]
+    struct NvmeHealthQueryBuf {
+        property_id: u32,
+        query_type: u32,
+        protocol: StorageProtocolSpecificData,
+        log_page: [u8; 512],
+    }
+
+    pub fn parse_nvme_health_log_page(log: &[u8]) -> Option<NvmeSmartFallback> {
+        if log.len() < 176 {
+            return None;
+        }
+        let temp_k = u16::from_le_bytes([log[1], log[2]]) as i32;
+        let temperature_c = if (273..=398).contains(&temp_k) {
+            Some(temp_k - 273)
+        } else {
+            None
+        };
+        let wear_percent = Some(log[5] as u32);
+        let poh = u64::from_le_bytes([
+            log[128], log[129], log[130], log[131], log[132], log[133], log[134], log[135],
+        ]);
+        let power_on_hours = if poh > 0 { Some(poh) } else { None };
+        let media_errors = Some(u64::from_le_bytes([
+            log[160], log[161], log[162], log[163], log[164], log[165], log[166], log[167],
+        ]));
+        if temperature_c.is_none() && power_on_hours.is_none() {
+            return None;
+        }
+        Some(NvmeSmartFallback {
+            temperature_c,
+            wear_percent,
+            power_on_hours,
+            media_errors,
+        })
+    }
+
+    pub fn query_nvme_smart_native(disk_index: u32) -> Option<NvmeSmartFallback> {
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+        const OPEN_EXISTING: u32 = 3;
+        const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+        const STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY: u32 = 49;
+        const STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY: u32 = 50;
+        const PROPERTY_STANDARD_QUERY: u32 = 0;
+        const PROTOCOL_TYPE_NVME: u32 = 3;
+        const NVME_DATA_TYPE_LOG_PAGE: u32 = 2;
+        const NVME_LOG_PAGE_HEALTH_INFO: u32 = 2;
+
+        let path = format!("\\\\.\\PhysicalDrive{}", disk_index);
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+
+        // Try GENERIC_READ first (required for NVMe passthrough on stornvme.sys when elevated),
+        // then fall back to 0 access.
+        let handle = unsafe {
+            let h = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            );
+            if h != INVALID_HANDLE_VALUE && !h.is_null() {
+                h
+            } else {
+                CreateFileW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    ptr::null_mut(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                )
+            }
+        };
+
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return None;
+        }
+
+        let mut result: Option<NvmeSmartFallback> = None;
+        let proto_size = std::mem::size_of::<StorageProtocolSpecificData>() as u32;
+
+        for prop_id in [
+            STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY,
+            STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY,
+        ] {
+            let mut buf = NvmeHealthQueryBuf {
+                property_id: prop_id,
+                query_type: PROPERTY_STANDARD_QUERY,
+                protocol: StorageProtocolSpecificData {
+                    protocol_type: PROTOCOL_TYPE_NVME,
+                    data_type: NVME_DATA_TYPE_LOG_PAGE,
+                    protocol_data_request_value: NVME_LOG_PAGE_HEALTH_INFO,
+                    protocol_data_request_sub_value: 0,
+                    protocol_data_offset: proto_size,
+                    protocol_data_length: 512,
+                    fixed_protocol_return_data: 0,
+                    protocol_data_request_sub_value_2: 0,
+                    protocol_data_request_sub_value_3: 0,
+                    protocol_data_request_sub_value_4: 0,
+                },
+                log_page: [0u8; 512],
+            };
+            let buf_size = std::mem::size_of::<NvmeHealthQueryBuf>() as u32;
+            let mut returned: u32 = 0;
+            let buf_ptr = (&mut buf as *mut NvmeHealthQueryBuf).cast::<c_void>();
+
+            let ok = unsafe {
+                DeviceIoControl(
+                    handle,
+                    IOCTL_STORAGE_QUERY_PROPERTY,
+                    buf_ptr,
+                    buf_size,
+                    buf_ptr,
+                    buf_size,
+                    &mut returned,
+                    ptr::null_mut(),
+                )
+            };
+
+            let header_size = 8 + proto_size;
+            if ok != 0
+                && returned >= header_size + 176
+                && buf.protocol.protocol_data_offset == proto_size
+                && buf.protocol.protocol_data_length >= 176
+            {
+                if let Some(parsed) = parse_nvme_health_log_page(&buf.log_page) {
+                    result = Some(parsed);
+                    break;
+                }
+            }
+        }
+
+        unsafe {
+            CloseHandle(handle);
+        }
+        result
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
+    use crate::i18n::{is_en, tr};
     use crate::models::BatteryQuickInfo;
 
     #[derive(Debug, Clone, Default)]
@@ -864,14 +1083,32 @@ mod imp {
     pub fn trim_self_and_webview_memory() -> usize {
         0
     }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct NvmeSmartFallback {
+        pub temperature_c: Option<i32>,
+        pub wear_percent: Option<u32>,
+        pub power_on_hours: Option<u64>,
+        pub media_errors: Option<u64>,
+    }
+
+    pub fn parse_nvme_health_log_page(_log: &[u8]) -> Option<NvmeSmartFallback> {
+        None
+    }
+
+    pub fn query_nvme_smart_native(_disk_index: u32) -> Option<NvmeSmartFallback> {
+        None
+    }
 }
 
 pub use imp::{
     empty_recycle_bin_native, get_battery_native, get_gpu_adapter_static,
-    get_process_other_io_bytes, is_process_elevated_native, query_recycle_bin_native,
-    shell_execute_open, shell_execute_open_with_args, shell_execute_runas_with_args,
-    trim_self_and_webview_memory, trim_working_sets, PdhTelemetry,
+    get_process_other_io_bytes, is_process_elevated_native, query_nvme_smart_native,
+    query_recycle_bin_native, shell_execute_open, shell_execute_open_with_args,
+    shell_execute_runas_with_args, trim_self_and_webview_memory, trim_working_sets, PdhTelemetry,
 };
+#[cfg(test)]
+pub use imp::parse_nvme_health_log_page;
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -894,5 +1131,24 @@ mod tests {
 
         let trimmed = trim_self_and_webview_memory();
         assert!(trimmed >= 1, "Should safely trim at least the current process");
+    }
+
+    #[test]
+    fn parses_nvme_health_log_page_fields_accurately() {
+        let mut log = [0u8; 512];
+        // Composite temperature = 322 K (49°C)
+        let temp_k: u16 = 322;
+        log[1..3].copy_from_slice(&temp_k.to_le_bytes());
+        // Percentage used = 3%
+        log[5] = 3;
+        // Power On Hours = 1482 hours
+        let poh: u64 = 1482;
+        log[128..136].copy_from_slice(&poh.to_le_bytes());
+        // Media errors = 0
+        let parsed = parse_nvme_health_log_page(&log).expect("should parse NVMe health log");
+        assert_eq!(parsed.temperature_c, Some(49));
+        assert_eq!(parsed.wear_percent, Some(3));
+        assert_eq!(parsed.power_on_hours, Some(1482));
+        assert_eq!(parsed.media_errors, Some(0));
     }
 }

@@ -770,7 +770,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                         <td className="py-2.5 px-3">
                           {isMulti ? (
                             <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 font-semibold text-[10px]">
-                              {grp.items.length} proses
+                              {grp.items.length} {en ? "processes" : "proses"}
                             </span>
                           ) : (
                             <span className="font-mono text-slate-400">
@@ -806,7 +806,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                     .openInExplorer(grp.exePath)
                                     .catch((e) => onToast("error", String(e)))
                                 }
-                                title="Buka lokasi file"
+                                title={en ? "Open file location" : "Buka lokasi file"}
                                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
                               >
                                 <FolderOpen className="w-3.5 h-3.5" />
@@ -827,15 +827,21 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                   }
                                   title={
                                     grpProtected
-                                      ? "Proses sistem Windows dilindungi"
+                                      ? en
+                                        ? "Protected Windows system process"
+                                        : "Proses sistem Windows dilindungi"
                                       : isMulti
-                                      ? `Tutup semua ${matchingSiblingCount(grp.name)} proses ${grp.name}`
+                                      ? en
+                                        ? `Close all ${matchingSiblingCount(grp.name)} processes of ${grp.name}`
+                                        : `Tutup semua ${matchingSiblingCount(grp.name)} proses ${grp.name}`
+                                      : en
+                                      ? `Terminate ${grp.name} (PID ${grp.items[0]?.pid})`
                                       : `Hentikan ${grp.name} (PID ${grp.items[0]?.pid})`
                                   }
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 disabled:opacity-35 disabled:cursor-not-allowed text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition cursor-pointer"
                                 >
                                   <Power className="w-3 h-3" />
-                                  {isMulti ? "Tutup App" : "Kill"}
+                                  {isMulti ? (en ? "Close App" : "Tutup App") : "Kill"}
                                 </button>
                               );
                             })()}
@@ -872,7 +878,11 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                 onClick={() => setConfirmPid(proc)}
                                 title={
                                   isProtectedProc(proc.name, proc.pid)
-                                    ? "Proses sistem Windows dilindungi"
+                                    ? en
+                                      ? "Protected Windows system process"
+                                      : "Proses sistem Windows dilindungi"
+                                    : en
+                                    ? "Terminate this PID only"
                                     : "Hentikan PID ini saja"
                                 }
                                 className="p-1 rounded bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 disabled:cursor-not-allowed text-rose-400 cursor-pointer"
@@ -925,7 +935,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                                 .openInExplorer(proc.exePath)
                                 .catch((e) => onToast("error", String(e)))
                             }
-                            title="Buka lokasi file"
+                            title={en ? "Open file location" : "Buka lokasi file"}
                             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
@@ -936,7 +946,11 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                           onClick={() => setConfirmPid(proc)}
                           title={
                             isProtectedProc(proc.name, proc.pid)
-                              ? "Proses sistem Windows dilindungi"
+                              ? en
+                                ? "Protected Windows system process"
+                                : "Proses sistem Windows dilindungi"
+                              : en
+                              ? "Terminate process"
                               : "Hentikan proses"
                           }
                           className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 disabled:opacity-35 disabled:cursor-not-allowed text-rose-400 border border-rose-500/20 transition cursor-pointer"
@@ -1022,15 +1036,28 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl"
           >
             <h3 className="text-base font-bold text-slate-50">
-              Tutup Total {confirmAppGroup.name}?
+              {en ? `Close All of ${confirmAppGroup.name}?` : `Tutup Total ${confirmAppGroup.name}?`}
             </h3>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Aplikasi <strong className="text-slate-100">{confirmAppGroup.name}</strong> memiliki{" "}
-              <strong className="text-cyan-300">
-                {matchingSiblingCount(confirmAppGroup.name)} proses aktif
-              </strong>{" "}
-              (total RAM {formatBytes(confirmAppGroup.totalMemory)}). Menutup aplikasi ini akan
-              menghentikan seluruh jendela dan tab-nya sekaligus.
+              {en ? (
+                <>
+                  Application <strong className="text-slate-100">{confirmAppGroup.name}</strong> has{" "}
+                  <strong className="text-cyan-300">
+                    {matchingSiblingCount(confirmAppGroup.name)} active processes
+                  </strong>{" "}
+                  (total RAM {formatBytes(confirmAppGroup.totalMemory)}). Closing it will terminate
+                  all windows and tabs at once.
+                </>
+              ) : (
+                <>
+                  Aplikasi <strong className="text-slate-100">{confirmAppGroup.name}</strong> memiliki{" "}
+                  <strong className="text-cyan-300">
+                    {matchingSiblingCount(confirmAppGroup.name)} proses aktif
+                  </strong>{" "}
+                  (total RAM {formatBytes(confirmAppGroup.totalMemory)}). Menutup aplikasi ini akan
+                  menghentikan seluruh jendela dan tab-nya sekaligus.
+                </>
+              )}
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -1038,14 +1065,16 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                 onClick={() => setConfirmAppGroup(null)}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
               >
-                Batal
+                {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={killing}
                 onClick={() => handleKillWholeApp(confirmAppGroup.name)}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >
-                Tutup Semua ({matchingSiblingCount(confirmAppGroup.name)} Proses)
+                {en
+                  ? `Close All (${matchingSiblingCount(confirmAppGroup.name)} Processes)`
+                  : `Tutup Semua (${matchingSiblingCount(confirmAppGroup.name)} Proses)`}
               </button>
             </div>
           </div>
@@ -1063,18 +1092,33 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-3"
           >
             <h3 className="text-base font-bold text-slate-50">
-              Hentikan {confirmPid.name} (PID {confirmPid.pid})?
+              {en
+                ? `Terminate ${confirmPid.name} (PID ${confirmPid.pid})?`
+                : `Hentikan ${confirmPid.name} (PID ${confirmPid.pid})?`}
             </h3>
             <p className="text-xs text-slate-400 leading-relaxed">
               {matchingSiblingCount(confirmPid.name) > 1 ? (
-                <>
-                  Aplikasi ini berjalan dengan{" "}
-                  <strong className="text-amber-300">
-                    {matchingSiblingCount(confirmPid.name)} proses bersamaan
-                  </strong>{" "}
-                  (seperti browser/Electron). Mematikan 1 PID saja biasanya hanya menutup 1 tab atau
-                  helper tanpa menutup jendela utama.
-                </>
+                en ? (
+                  <>
+                    This application runs{" "}
+                    <strong className="text-amber-300">
+                      {matchingSiblingCount(confirmPid.name)} concurrent processes
+                    </strong>{" "}
+                    (like browsers/Electron). Killing 1 PID usually closes only a single tab or
+                    helper without closing the main window.
+                  </>
+                ) : (
+                  <>
+                    Aplikasi ini berjalan dengan{" "}
+                    <strong className="text-amber-300">
+                      {matchingSiblingCount(confirmPid.name)} proses bersamaan
+                    </strong>{" "}
+                    (seperti browser/Electron). Mematikan 1 PID saja biasanya hanya menutup 1 tab atau
+                    helper tanpa menutup jendela utama.
+                  </>
+                )
+              ) : en ? (
+                <>Any unsaved data in this process may be lost if force-terminated.</>
               ) : (
                 <>Data yang belum disimpan pada proses ini dapat hilang jika dihentikan paksa.</>
               )}
@@ -1085,14 +1129,14 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                 onClick={() => setConfirmPid(null)}
                 className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
               >
-                Batal
+                {en ? "Cancel" : "Batal"}
               </button>
               <button
                 disabled={killing}
                 onClick={() => handleKillSingle(confirmPid, false)}
                 className="px-3.5 py-2 rounded-xl bg-amber-600/80 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
               >
-                Kill PID {confirmPid.pid} Saja
+                {en ? `Kill PID ${confirmPid.pid} Only` : `Kill PID ${confirmPid.pid} Saja`}
               </button>
               {matchingSiblingCount(confirmPid.name) > 1 && (
                 <button
@@ -1100,7 +1144,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                   onClick={() => handleKillWholeApp(confirmPid.name)}
                   className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
                 >
-                  Tutup Semua {confirmPid.name}
+                  {en ? `Close All ${confirmPid.name}` : `Tutup Semua ${confirmPid.name}`}
                 </button>
               )}
             </div>

@@ -1,11 +1,12 @@
 import React from "react";
 import { Folder, File } from "lucide-react";
-import type { StorageEntry } from "../types";
+import type { AppLanguage, StorageEntry } from "../types";
 import { formatBytes } from "../utils/format";
 
 interface TreemapProps {
   items: StorageEntry[];
   disabled?: boolean;
+  language?: AppLanguage;
   onDrillDown: (path: string) => void;
 }
 
@@ -20,7 +21,12 @@ const PALETTE = [
   "bg-rose-700/85 border-rose-500/50",
 ];
 
-export const StorageTreemap: React.FC<TreemapProps> = ({ items, disabled = false, onDrillDown }) => {
+export const StorageTreemap: React.FC<TreemapProps> = ({
+  items,
+  disabled = false,
+  language = "id",
+  onDrillDown,
+}) => {
   const visible = items.filter((i) => i.sizeBytes > 0).slice(0, 14);
   if (visible.length === 0) return null;
 
@@ -83,7 +89,9 @@ export const StorageTreemap: React.FC<TreemapProps> = ({ items, disabled = false
     <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 space-y-2.5">
       <div className="flex items-center justify-between text-xs">
         <span className="font-semibold text-slate-100">Visual Storage Treemap</span>
-        <span className="text-[11px] text-slate-500">Klik folder untuk masuk ke dalamnya</span>
+        <span className="text-[11px] text-slate-500">
+          {language === "en" ? "Click a folder to drill down" : "Klik folder untuk masuk ke dalamnya"}
+        </span>
       </div>
       <div className="space-y-1.5">
         {renderRow(row1, 0, "h-26")}

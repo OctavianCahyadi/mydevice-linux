@@ -4,16 +4,22 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   ActionResponse,
   AppBandwidthEntry,
+  AppLanguage,
   BatteryHealthReport,
   CleanResult,
   CleanerCategory,
   DevJunkScanResult,
+  DiagnosticReport,
   DiskHealthInfo,
+  DnsStatusReport,
   DuplicateScanResult,
+  FileLockReport,
   FileSecurityReport,
   FirewallRuleItem,
+  GithubCommunityStats,
   HardwareSpec,
   HistoryPoint,
+  HostsReport,
   InstalledApp,
   LanDevice,
   NetworkConnection,
@@ -31,6 +37,8 @@ import type {
   SystemEventItem,
   SystemSnapshot,
   UpdateCheckResult,
+  WakeLockReport,
+  WingetUpgradeList,
 } from "./types";
 
 export const api = {
@@ -42,6 +50,9 @@ export const api = {
     invoke<string>("kill_process", { pid, killTree }),
   killAppByName: (name: string) => invoke<string>("kill_app_by_name", { name }),
   trimRam: () => invoke<RamTrimResult>("trim_ram"),
+  runQuickDiagnostics: () => invoke<DiagnosticReport>("run_quick_diagnostics"),
+  findRunningMatchingApp: (exeNames: string[]) =>
+    invoke<string | null>("find_running_matching_app", { exeNames }),
   getAppBandwidth: () => invoke<AppBandwidthEntry[]>("get_app_bandwidth"),
   getTelemetryHistory: (hours = 24) => invoke<HistoryPoint[]>("get_telemetry_history", { hours }),
 
@@ -55,6 +66,10 @@ export const api = {
   getInstalledApps: () => invoke<InstalledApp[]>("get_installed_apps"),
   uninstallApp: (uninstallString: string) => invoke<string>("uninstall_app", { uninstallString }),
   moveToTrash: (paths: string[]) => invoke<CleanResult>("move_to_trash", { paths }),
+  findFileLocks: (path: string) => invoke<FileLockReport>("find_file_locks", { path }),
+  checkWingetUpdates: () => invoke<WingetUpgradeList>("check_winget_updates"),
+  upgradeWingetApp: (packageId: string) =>
+    invoke<ActionResponse>("upgrade_winget_app", { packageId }),
 
   runSecurityAudit: () => invoke<SecurityAuditReport>("run_security_audit"),
   getStartupItems: () => invoke<StartupItem[]>("get_startup_items"),
@@ -75,12 +90,19 @@ export const api = {
   unblockAppFirewall: (displayName: string) =>
     invoke<string>("unblock_app_firewall", { displayName }),
   scanLanDevices: () => invoke<LanDevice[]>("scan_lan_devices"),
+  inspectHostsFile: () => invoke<HostsReport>("inspect_hosts_file"),
+  cleanSuspiciousHosts: () => invoke<ActionResponse>("clean_suspicious_hosts"),
+  getDnsStatus: (runBenchmark = true) =>
+    invoke<DnsStatusReport>("get_dns_status", { runBenchmark }),
+  applyDnsPreset: (interfaceAlias: string, presetId: string) =>
+    invoke<ActionResponse>("apply_dns_preset", { interfaceAlias, presetId }),
 
   getPrivacyTweaks: () => invoke<PrivacyTweakItem[]>("get_privacy_tweaks"),
   setPrivacyTweak: (id: string, harden: boolean) =>
     invoke<string>("set_privacy_tweak", { id, harden }),
   restorePrivacyDefaults: () => invoke<string>("restore_privacy_defaults"),
   checkGithubUpdates: () => invoke<UpdateCheckResult>("check_github_updates"),
+  getGithubCommunityStats: () => invoke<GithubCommunityStats>("get_github_community_stats"),
 
   getHardwareSpec: () => invoke<HardwareSpec>("get_hardware_spec"),
   getDiskHealth: () => invoke<DiskHealthInfo[]>("get_disk_health"),
@@ -90,6 +112,7 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<string>("set_autostart", { enabled }),
   exportHealthReport: () => invoke<string>("export_health_report"),
   getBatteryHealth: () => invoke<BatteryHealthReport>("get_battery_health"),
+  getWakeLocks: () => invoke<WakeLockReport>("get_wake_locks"),
   openInExplorer: (path: string) => invoke<string>("open_in_explorer", { path }),
   runQuickAction: (action: string) => invoke<ActionResponse>("run_quick_action", { action }),
   getUserHome: () => invoke<string>("get_user_home"),
@@ -98,24 +121,25 @@ export const api = {
   setWidgetVisible: (visible: boolean) => invoke<boolean>("set_widget_visible", { visible }),
   isWidgetVisible: () => invoke<boolean>("is_widget_visible"),
   showMainWindow: () => invoke<void>("show_main_window"),
+  setAppLanguage: (language: AppLanguage) => invoke<boolean>("set_app_language", { language }),
   sendNotification: (title: string, body: string) =>
     invoke<void>("send_desktop_notification", { title, body }),
 
-  pickFolder: async (defaultPath?: string): Promise<string | null> => {
+  pickFolder: async (defaultPath?: string, title = "Pilih Folder"): Promise<string | null> => {
     const selected = await open({
       directory: true,
       multiple: false,
       defaultPath,
-      title: "Pilih Folder",
+      title,
     });
     return typeof selected === "string" ? selected : null;
   },
 
-  pickFile: async (): Promise<string | null> => {
+  pickFile: async (title = "Pilih File untuk Dipindai"): Promise<string | null> => {
     const selected = await open({
       directory: false,
       multiple: false,
-      title: "Pilih File untuk Dipindai",
+      title,
     });
     return typeof selected === "string" ? selected : null;
   },

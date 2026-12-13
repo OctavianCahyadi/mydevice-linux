@@ -1,6 +1,6 @@
 [package]
 name = "mydevice"
-version = "3.0.0"
+version = "3.0.1"
 description = "MyDevice — Lightweight Open-Source Windows System Monitor, Cleaner & Security Suite"
 authors = ["Mosyahi"]
 edition = "2021"

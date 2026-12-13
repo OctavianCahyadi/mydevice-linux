@@ -14,6 +14,9 @@ import {
   CheckCircle2,
   Download,
   Star,
+  Coffee,
+  Copy,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import type { AppLanguage, GithubCommunityStats, UpdateCheckResult } from "../types";
@@ -27,7 +30,18 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [communityStats, setCommunityStats] = useState<GithubCommunityStats | null>(null);
+  const [showSupportModal, setShowSupportModal] = useState(false);
   const isEn = language === "en";
+  const saweriaUrl = "https://saweria.co/mosyahi";
+
+  useEffect(() => {
+    if (!showSupportModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowSupportModal(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showSupportModal]);
 
   useEffect(() => {
     let active = true;
@@ -245,7 +259,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
           <img src="/logo.png" alt="MyDevice" className="w-8 h-8 object-contain" />
           <div>
             <div className="font-bold text-slate-100 flex flex-wrap items-center gap-2">
-              <span>MyDevice v3.0.0 — Open Source (MIT License)</span>
+              <span>MyDevice v3.0.1 — Open Source (MIT License)</span>
               {communityStats && (
                 <>
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-semibold">
@@ -274,6 +288,13 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
         </div>
         <div className="flex flex-wrap gap-2">
           <button
+            onClick={() => setShowSupportModal(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-semibold transition cursor-pointer"
+          >
+            <Coffee className="w-3.5 h-3.5 text-amber-400" />
+            {isEn ? "Support (Saweria)" : "Dukung (Saweria)"}
+          </button>
+          <button
             onClick={() =>
               api
                 .openExternalUrl(
@@ -301,6 +322,110 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, onToast }) => {
           </button>
         </div>
       </div>
+
+      {/* Optional Saweria Support Modal */}
+      {showSupportModal && (
+        <div
+          onClick={() => setShowSupportModal(false)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+                  <Coffee className="w-4.5 h-4.5 text-amber-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-50">
+                    {isEn ? "Support MyDevice Development" : "Dukung Pengembangan MyDevice"}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {isEn ? "100% optional · Zero ads, always open source" : "100% opsional · Tanpa iklan, selamanya open source"}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowSupportModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {isEn
+                ? "MyDevice will always remain free, local, and telemetry-free. If this app helps your daily workflow, your support via Saweria goes toward:"
+                : "MyDevice akan selalu gratis, lokal, dan tanpa telemetri. Jika aplikasi ini membantu aktivitas harianmu, dukunganmu lewat Saweria membantu:"}
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
+                <div className="font-semibold text-slate-100">
+                  {isEn ? "Windows Code Signing" : "Sertifikat Code Signing"}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  {isEn
+                    ? "So future installers open cleanly without SmartScreen warnings."
+                    : "Agar installer berikutnya bebas peringatan SmartScreen Windows."}
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-950 border border-slate-800 p-3">
+                <div className="font-semibold text-slate-100">
+                  {isEn ? "Ongoing Maintenance" : "Pembaruan Rutin"}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  {isEn
+                    ? "Hardware sensor improvements, new utilities, and bug fixes."
+                    : "Riset sensor hardware baru, fitur utilitas, dan perbaikan bug."}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-mono text-amber-300 truncate">{saweriaUrl}</span>
+              <button
+                onClick={() => {
+                  navigator.clipboard
+                    .writeText(saweriaUrl)
+                    .then(() =>
+                      onToast(
+                        "success",
+                        isEn ? "Saweria link copied!" : "Link Saweria berhasil disalin!"
+                      )
+                    )
+                    .catch(() => {});
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer shrink-0"
+              >
+                <Copy className="w-3 h-3" />
+                {isEn ? "Copy" : "Salin"}
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setShowSupportModal(false)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                {isEn ? "Maybe Later" : "Nanti Saja"}
+              </button>
+              <button
+                onClick={() => {
+                  api.openExternalUrl(saweriaUrl).catch((e) => onToast("error", String(e)));
+                  setShowSupportModal(false);
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                {isEn ? "Open Saweria" : "Buka Saweria"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

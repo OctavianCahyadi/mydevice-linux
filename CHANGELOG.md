@@ -2,6 +2,11 @@
 
 All notable changes to **MyDevice** are documented here.
 
+## [3.0.1] - 2026-12-13
+
+### Added
+- **Optional Support Link (Saweria):** Added a subtle *Support (Saweria)* button and info modal in the *Help & Guide* footer (alongside *Report Bug* and *Request Feature*) plus a badge in `README.md` to help fund Windows Code Signing and ongoing open-source maintenance.
+
 ## [3.0.0] - 2026-12-13
 
 ### Added

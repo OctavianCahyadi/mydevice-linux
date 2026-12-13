@@ -1,7 +1,7 @@
 {
   "name": "mydevice",
   "private": true,
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "All-in-One Windows System Monitor, Cleaner & Security Center powered by Rust & Tauri",
   "type": "module",
   "scripts": {

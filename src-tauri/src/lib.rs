@@ -27,7 +27,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
@@ -36,6 +36,8 @@ use tauri_plugin_notification::NotificationExt;
 
 struct TrayMenuItems {
     show: MenuItem<Wry>,
+    diagnose: MenuItem<Wry>,
+    trim_ram: MenuItem<Wry>,
     tray_temp: MenuItem<Wry>,
     quit: MenuItem<Wry>,
 }
@@ -59,10 +61,20 @@ impl TrayMenuState {
                 } else {
                     "Buka MyDevice (Ctrl+Shift+M)"
                 });
-                let _ = items.tray_temp.set_text(if en {
-                    "Toggle Taskbar Temp (Core Temp)"
+                let _ = items.diagnose.set_text(if en {
+                    "Quick Diagnose (Slow / Hot?)"
                 } else {
-                    "Toggle Suhu di Taskbar (Core Temp)"
+                    "Diagnosa Cepat (Lemot / Panas?)"
+                });
+                let _ = items.trim_ram.set_text(if en {
+                    "Safe RAM Trim"
+                } else {
+                    "Trim RAM Aman"
+                });
+                let _ = items.tray_temp.set_text(if en {
+                    "Taskbar Temp (Core Temp)"
+                } else {
+                    "Suhu di Taskbar (Core Temp)"
                 });
                 let _ = items.quit.set_text(if en { "Quit" } else { "Keluar" });
             }
@@ -960,21 +972,58 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
-            let widget_i = MenuItem::with_id(app, "widget", "Toggle Mini HUD Widget", true, None::<&str>)?;
-            let tray_temp_i = MenuItem::with_id(
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let diagnose_i = MenuItem::with_id(
                 app,
-                "toggle_tray_temp",
-                i18n::tr("Toggle Suhu di Taskbar (Core Temp)", "Toggle Taskbar Temp (Core Temp)"),
+                "quick_diagnose",
+                i18n::tr(
+                    "Diagnosa Cepat (Lemot / Panas?)",
+                    "Quick Diagnose (Slow / Hot?)",
+                ),
                 true,
                 None::<&str>,
             )?;
-            let balanced_i = MenuItem::with_id(app, "plan_balanced", "Power: Balanced", true, None::<&str>)?;
-            let saver_i = MenuItem::with_id(app, "plan_saver", "Power: Power Saver", true, None::<&str>)?;
-            let high_i = MenuItem::with_id(app, "plan_high", "Power: High Performance", true, None::<&str>)?;
+            let trim_ram_i = MenuItem::with_id(
+                app,
+                "tray_trim_ram",
+                i18n::tr("Trim RAM Aman", "Safe RAM Trim"),
+                true,
+                None::<&str>,
+            )?;
+            let flush_dns_i = MenuItem::with_id(
+                app,
+                "tray_flush_dns",
+                "Flush DNS Cache",
+                true,
+                None::<&str>,
+            )?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let widget_i = MenuItem::with_id(app, "widget", "Mini HUD Widget", true, None::<&str>)?;
+            let tray_temp_i = MenuItem::with_id(
+                app,
+                "toggle_tray_temp",
+                i18n::tr("Suhu di Taskbar (Core Temp)", "Taskbar Temp (Core Temp)"),
+                true,
+                None::<&str>,
+            )?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
+            let balanced_i = MenuItem::with_id(app, "plan_balanced", "Balanced", true, None::<&str>)?;
+            let saver_i = MenuItem::with_id(app, "plan_saver", "Power Saver", true, None::<&str>)?;
+            let high_i = MenuItem::with_id(app, "plan_high", "High Performance", true, None::<&str>)?;
+            let power_submenu = Submenu::with_id_and_items(
+                app,
+                "power_plan_menu",
+                "Power Plan",
+                true,
+                &[&balanced_i, &saver_i, &high_i],
+            )?;
+            let sep4 = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", i18n::tr("Keluar", "Quit"), true, None::<&str>)?;
             if let Ok(mut guard) = app.state::<Arc<TrayMenuState>>().items.lock() {
                 *guard = Some(TrayMenuItems {
                     show: show_i.clone(),
+                    diagnose: diagnose_i.clone(),
+                    trim_ram: trim_ram_i.clone(),
                     tray_temp: tray_temp_i.clone(),
                     quit: quit_i.clone(),
                 });
@@ -983,11 +1032,16 @@ pub fn run() {
                 app,
                 &[
                     &show_i,
+                    &sep1,
+                    &diagnose_i,
+                    &trim_ram_i,
+                    &flush_dns_i,
+                    &sep2,
                     &widget_i,
                     &tray_temp_i,
-                    &balanced_i,
-                    &saver_i,
-                    &high_i,
+                    &sep3,
+                    &power_submenu,
+                    &sep4,
                     &quit_i,
                 ],
             )?;
@@ -999,6 +1053,69 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         show_main_window_internal(app);
+                    }
+                    "quick_diagnose" => {
+                        show_main_window_internal(app);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.emit("mydevice://open-diagnose", true);
+                        }
+                    }
+                    "tray_trim_ram" => {
+                        let handle = app.clone();
+                        let mon = Arc::clone(app.state::<Arc<Mutex<MonitorState>>>().inner());
+                        std::thread::spawn(move || {
+                            match monitor::trim_ram_safe(&mon) {
+                                Ok(res) => {
+                                    let mb = res.freed_bytes as f64 / 1_048_576.0;
+                                    let body = if i18n::is_en() {
+                                        format!(
+                                            "Freed {:.0} MB ({:.0}% -> {:.0}% RAM, {} processes).",
+                                            mb,
+                                            res.before_percent,
+                                            res.after_percent,
+                                            res.trimmed_processes
+                                        )
+                                    } else {
+                                        format!(
+                                            "Membebaskan {:.0} MB ({:.0}% -> {:.0}% RAM, {} proses).",
+                                            mb,
+                                            res.before_percent,
+                                            res.after_percent,
+                                            res.trimmed_processes
+                                        )
+                                    };
+                                    let _ = handle
+                                        .notification()
+                                        .builder()
+                                        .title("MyDevice RAM Trim")
+                                        .body(body)
+                                        .show();
+                                }
+                                Err(err) => {
+                                    let _ = handle
+                                        .notification()
+                                        .builder()
+                                        .title("MyDevice RAM Trim")
+                                        .body(err)
+                                        .show();
+                                }
+                            }
+                        });
+                    }
+                    "tray_flush_dns" => {
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            let body = match tools::run_quick_action("flush_dns") {
+                                Ok(res) => res.message,
+                                Err(err) => err,
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice DNS")
+                                .body(body)
+                                .show();
+                        });
                     }
                     "widget" => {
                         let handle = app.clone();
@@ -1022,43 +1139,64 @@ pub fn run() {
                     "plan_balanced" => {
                         let handle = app.clone();
                         std::thread::spawn(move || {
-                            if tools::set_power_plan("381b4222-f694-41f0-9685-ff5bb260df2e").is_err() {
-                                let _ = handle.notification().builder()
-                                    .title("MyDevice Power Plan")
-                                    .body(i18n::tr(
-                                        "Power Plan Balanced tidak tersedia di perangkat ini.",
-                                        "Balanced Power Plan is not available on this device.",
-                                    ))
-                                    .show();
-                            }
+                            let body = match tools::set_power_plan("381b4222-f694-41f0-9685-ff5bb260df2e") {
+                                Ok(_) => i18n::tr(
+                                    "Power Plan diganti ke Balanced.",
+                                    "Power Plan switched to Balanced.",
+                                ),
+                                Err(_) => i18n::tr(
+                                    "Power Plan Balanced tidak tersedia di perangkat ini.",
+                                    "Balanced Power Plan is not available on this device.",
+                                ),
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice Power Plan")
+                                .body(body)
+                                .show();
                         });
                     }
                     "plan_saver" => {
                         let handle = app.clone();
                         std::thread::spawn(move || {
-                            if tools::set_power_plan("a1841308-3541-4fab-bc81-f71556f20b4a").is_err() {
-                                let _ = handle.notification().builder()
-                                    .title("MyDevice Power Plan")
-                                    .body(i18n::tr(
-                                        "Power Saver tidak tersedia pada laptop Modern Standby ini.",
-                                        "Power Saver plan is not available on this Modern Standby device.",
-                                    ))
-                                    .show();
-                            }
+                            let body = match tools::set_power_plan("a1841308-3541-4fab-bc81-f71556f20b4a") {
+                                Ok(_) => i18n::tr(
+                                    "Power Plan diganti ke Power Saver.",
+                                    "Power Plan switched to Power Saver.",
+                                ),
+                                Err(_) => i18n::tr(
+                                    "Power Saver tidak tersedia pada laptop Modern Standby ini.",
+                                    "Power Saver plan is not available on this Modern Standby device.",
+                                ),
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice Power Plan")
+                                .body(body)
+                                .show();
                         });
                     }
                     "plan_high" => {
                         let handle = app.clone();
                         std::thread::spawn(move || {
-                            if tools::set_power_plan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c").is_err() {
-                                let _ = handle.notification().builder()
-                                    .title("MyDevice Power Plan")
-                                    .body(i18n::tr(
-                                        "High Performance tidak tersedia pada laptop Modern Standby ini.",
-                                        "High Performance plan is not available on this Modern Standby device.",
-                                    ))
-                                    .show();
-                            }
+                            let body = match tools::set_power_plan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") {
+                                Ok(_) => i18n::tr(
+                                    "Power Plan diganti ke High Performance.",
+                                    "Power Plan switched to High Performance.",
+                                ),
+                                Err(_) => i18n::tr(
+                                    "High Performance tidak tersedia pada laptop Modern Standby ini.",
+                                    "High Performance plan is not available on this Modern Standby device.",
+                                ),
+                            };
+                            let _ = handle
+                                .notification()
+                                .builder()
+                                .title("MyDevice Power Plan")
+                                .body(body)
+                                .show();
                         });
                     }
                     "quit" => {

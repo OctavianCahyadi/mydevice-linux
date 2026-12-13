@@ -267,10 +267,11 @@ export default function App() {
     [pushToast, focusMode]
   );
 
-  // Track window visibility (taskbar minimize, --minimized autostart & System Tray hide)
+  // Track window visibility & Tray quick-diagnose trigger
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
+    let unlistenVis: (() => void) | null = null;
+    let unlistenDiag: (() => void) | null = null;
 
     const win = getCurrentWebviewWindow();
     Promise.all([win.isVisible(), win.isMinimized()])
@@ -287,14 +288,24 @@ export default function App() {
     })
       .then((fn) => {
         if (disposed) fn();
-        else unlisten = fn;
+        else unlistenVis = fn;
+      })
+      .catch(() => {});
+
+    listen<boolean>("mydevice://open-diagnose", () => {
+      if (!disposed) setShowDiagnose(true);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenDiag = fn;
       })
       .catch(() => {});
 
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", onDocVis);
-      if (unlisten) unlisten();
+      if (unlistenVis) unlistenVis();
+      if (unlistenDiag) unlistenDiag();
     };
   }, []);
 

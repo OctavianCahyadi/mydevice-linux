@@ -150,7 +150,7 @@ flowchart LR
 | `Esc` | Close active modal or Command Palette |
 | **Tray Left-Click** | Restore and focus main window |
 | **Tray Hover** | Live tooltip (`Temp \| CPU % \| RAM \| GPU \| Battery`) |
-| **Tray Right-Click** | Open app, toggle Taskbar Temp / Mini HUD, switch Power Plan, or Quit |
+| **Tray Right-Click** | Open app, Quick Diagnose, Safe RAM Trim, Flush DNS, toggle Mini HUD / Taskbar Temp, Power Plan submenu, or Quit |
 
 ---
 

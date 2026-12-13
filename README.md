@@ -8,6 +8,7 @@
     <a href="https://github.com/mosyahi/mydevice/releases"><img src="https://img.shields.io/github/downloads/mosyahi/mydevice/total?label=Total%20Downloads&color=06b6d4" alt="Total Downloads" /></a>
     <a href="https://github.com/mosyahi/mydevice/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mosyahi/mydevice/ci.yml?label=CI" alt="CI Status" /></a>
     <a href="https://github.com/mosyahi/mydevice/stargazers"><img src="https://img.shields.io/github/stars/mosyahi/mydevice?style=flat&logo=github" alt="GitHub Stars" /></a>
+    <a href="https://saweria.co/mosyahi"><img src="https://img.shields.io/badge/Support-Saweria-f59e0b?logo=buymeacoffee&logoColor=white" alt="Support on Saweria" /></a>
     <img src="https://img.shields.io/badge/Rust-1.80+-orange?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white" alt="Windows" />
@@ -64,7 +65,7 @@ Most Windows utilities either bundle ads and upsells, eat hundreds of megabytes 
 
 MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, and local security checks in one small native Windows app — free, open-source, and completely local.
 
-| Metric | MyDevice v3.0.0 | Commercial Cleaners | Electron Utilities |
+| Metric | MyDevice v3.0.1 | Commercial Cleaners | Electron Utilities |
 | :--- | :---: | :---: | :---: |
 | **Installer Size** | **~3.7 MB (NSIS, LTO)** | 40 – 90 MB | 80 – 150 MB |
 | **Idle CPU (`mydevice.exe`)** | **~0.1 – 0.3% (Win32/PDH)** | 1 – 5% + services | 1 – 4% |
@@ -157,7 +158,7 @@ flowchart LR
 ## Getting Started
 
 ### Download (Recommended)
-Grab the latest Windows installer (`MyDevice_3.0.0_x64-setup.exe` or `.msi`) with SHA-256 checksums from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
+Grab the latest Windows installer (`MyDevice_3.0.1_x64-setup.exe` or `.msi`) with SHA-256 checksums from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
 
 ### Build from Source
 
@@ -185,8 +186,8 @@ npm run tauri build
 
 Release artifacts are written to `src-tauri/target/release/`:
 - **Portable Executable:** `src-tauri/target/release/mydevice.exe`
-- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.0.0_x64-setup.exe`
-- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.0.0_x64_en-US.msi`
+- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.0.1_x64-setup.exe`
+- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.0.1_x64_en-US.msi`
 
 ---
 

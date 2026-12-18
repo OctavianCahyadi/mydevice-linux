@@ -1,148 +1,109 @@
-import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
-  ActionResponse,
-  AppBandwidthEntry,
+  ActionMessage,
   AppLanguage,
-  BatteryHealthReport,
-  CleanResult,
-  CleanerCategory,
-  DevJunkScanResult,
-  DiagnosticReport,
-  DiskHealthInfo,
-  DnsStatusReport,
-  DuplicateScanResult,
-  FileLockReport,
-  FileSecurityReport,
-  FirewallRuleItem,
-  GithubCommunityStats,
-  HardwareSpec,
   HistoryPoint,
-  HostsReport,
-  InstalledApp,
-  LanDevice,
-  NetworkConnection,
-  NetworkDiagnostics,
-  PowerPlanInfo,
-  PrivacyAccessEntry,
-  PrivacyTweakItem,
+  ListeningPort,
   ProcessEntry,
-  RamTrimResult,
-  ScheduledTaskItem,
-  SecurityAuditReport,
-  StartupItem,
-  StorageAnalysis,
-  SuspiciousProcess,
-  SystemEventItem,
+  SessionUser,
   SystemSnapshot,
-  UpdateCheckResult,
-  WakeLockReport,
-  WingetUpgradeList,
 } from "./types";
 
+/** Fired on `window` when the server rejects the session (expired, revoked or server restarted). */
+export const UNAUTHORIZED_EVENT = "mydevice:unauthorized";
+
+/** Must match `CSRF_HEADER_VALUE` in server/src/auth.rs. */
+const CSRF_HEADER_VALUE = "mydevice-web";
+
+let requestLanguage: AppLanguage = "en";
+
+/** Language the server uses for its messages (sent on every request). */
+export function setApiLanguage(language: AppLanguage): void {
+  requestLanguage = language;
+}
+
+export class ApiError extends Error {
+  /** HTTP status, or 0 when the server could not be reached. */
+  readonly status: number;
+  readonly retryAfterSecs?: number;
+
+  constructor(status: number, message: string, retryAfterSecs?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.retryAfterSecs = retryAfterSecs;
+  }
+
+  /** `String(error)` yields the bare message so it can go straight into a toast. */
+  toString(): string {
+    return this.message;
+  }
+}
+
+async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Requested-With": CSRF_HEADER_VALUE,
+    "X-MyDevice-Lang": requestLanguage,
+  };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      requestLanguage === "en"
+        ? "Cannot reach the server. Check your connection."
+        : "Server tidak dapat dihubungi. Periksa koneksi Anda."
+    );
+  }
+
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    let retryAfterSecs: number | undefined;
+    try {
+      const data = (await response.json()) as { error?: unknown; retryAfterSecs?: unknown };
+      if (typeof data.error === "string" && data.error) message = data.error;
+      if (typeof data.retryAfterSecs === "number") retryAfterSecs = data.retryAfterSecs;
+    } catch {
+      // Non-JSON error body (for example from a reverse proxy): keep the status text.
+    }
+    // The auth endpoints report 401 to their own callers; everywhere else it means the session is gone.
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    }
+    throw new ApiError(response.status, message, retryAfterSecs);
+  }
+
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
 export const api = {
-  getSystemSnapshot: () => invoke<SystemSnapshot>("get_system_snapshot"),
-  setTrayTempMode: (enabled: boolean) => invoke<boolean>("set_tray_temp_mode", { enabled }),
-  getTrayTempMode: () => invoke<boolean>("get_tray_temp_mode"),
-  getProcesses: () => invoke<ProcessEntry[]>("get_processes"),
-  killProcess: (pid: number, killTree = false) =>
-    invoke<string>("kill_process", { pid, killTree }),
-  killAppByName: (name: string) => invoke<string>("kill_app_by_name", { name }),
-  trimRam: () => invoke<RamTrimResult>("trim_ram"),
-  runQuickDiagnostics: () => invoke<DiagnosticReport>("run_quick_diagnostics"),
-  findRunningMatchingApp: (exeNames: string[]) =>
-    invoke<string | null>("find_running_matching_app", { exeNames }),
-  getAppBandwidth: () => invoke<AppBandwidthEntry[]>("get_app_bandwidth"),
-  getTelemetryHistory: (hours = 24) => invoke<HistoryPoint[]>("get_telemetry_history", { hours }),
+  login: (username: string, password: string) =>
+    request<SessionUser>("POST", "/auth/login", { username, password }),
+  logout: () => request<void>("POST", "/auth/logout"),
+  me: () => request<SessionUser>("GET", "/auth/me"),
 
-  scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
-  scanQuickCleanerBytes: () => invoke<number>("scan_quick_cleaner_bytes"),
-  runCleaner: (categoryIds: string[]) => invoke<CleanResult>("run_cleaner", { categoryIds }),
-  analyzeStorage: (path: string) => invoke<StorageAnalysis>("analyze_storage", { path }),
-  findDuplicates: (path: string, minSizeKb: number) =>
-    invoke<DuplicateScanResult>("find_duplicates", { path, minSizeKb }),
-  scanDevJunk: (path: string) => invoke<DevJunkScanResult>("scan_dev_junk", { path }),
-  getInstalledApps: () => invoke<InstalledApp[]>("get_installed_apps"),
-  uninstallApp: (uninstallString: string) => invoke<string>("uninstall_app", { uninstallString }),
-  moveToTrash: (paths: string[]) => invoke<CleanResult>("move_to_trash", { paths }),
-  findFileLocks: (path: string) => invoke<FileLockReport>("find_file_locks", { path }),
-  checkWingetUpdates: () => invoke<WingetUpgradeList>("check_winget_updates"),
-  upgradeWingetApp: (packageId: string) =>
-    invoke<ActionResponse>("upgrade_winget_app", { packageId }),
+  getSystemSnapshot: () => request<SystemSnapshot>("GET", "/system/snapshot"),
+  getTelemetryHistory: (hours: number) =>
+    request<HistoryPoint[]>("GET", `/system/history?hours=${encodeURIComponent(hours)}`),
 
-  runSecurityAudit: () => invoke<SecurityAuditReport>("run_security_audit"),
-  getStartupItems: () => invoke<StartupItem[]>("get_startup_items"),
-  deleteStartupItem: (id: string) => invoke<string>("delete_startup_item", { id }),
-  getNetworkConnections: () => invoke<NetworkConnection[]>("get_network_connections"),
-  scanSuspiciousProcesses: () => invoke<SuspiciousProcess[]>("scan_suspicious_processes"),
-  getScheduledTasks: () => invoke<ScheduledTaskItem[]>("get_scheduled_tasks"),
-  getPrivacyAccess: () => invoke<PrivacyAccessEntry[]>("get_privacy_access"),
-  getNetworkDiagnostics: () => invoke<NetworkDiagnostics>("get_network_diagnostics"),
-  getSystemEvents: () => invoke<SystemEventItem[]>("get_system_events"),
-  scanFileSecurity: (path: string, vtApiKey?: string) =>
-    invoke<FileSecurityReport>("scan_file_security", {
-      path,
-      vtApiKey: vtApiKey && vtApiKey.trim().length > 0 ? vtApiKey.trim() : null,
-    }),
-  listFirewallBlocks: () => invoke<FirewallRuleItem[]>("list_firewall_blocks"),
-  blockAppFirewall: (exePath: string) => invoke<string>("block_app_firewall", { exePath }),
-  unblockAppFirewall: (displayName: string) =>
-    invoke<string>("unblock_app_firewall", { displayName }),
-  scanLanDevices: () => invoke<LanDevice[]>("scan_lan_devices"),
-  inspectHostsFile: () => invoke<HostsReport>("inspect_hosts_file"),
-  cleanSuspiciousHosts: () => invoke<ActionResponse>("clean_suspicious_hosts"),
-  getDnsStatus: (runBenchmark = true) =>
-    invoke<DnsStatusReport>("get_dns_status", { runBenchmark }),
-  applyDnsPreset: (interfaceAlias: string, presetId: string) =>
-    invoke<ActionResponse>("apply_dns_preset", { interfaceAlias, presetId }),
+  getProcesses: () => request<ProcessEntry[]>("GET", "/processes"),
+  /** `startTime` lets the server refuse the request when the PID was reused by another process. */
+  killProcess: (pid: number, killTree: boolean, startTime?: number) =>
+    request<ActionMessage>("POST", `/processes/${pid}/kill`, { killTree, startTime }).then(
+      (res) => res.message
+    ),
+  killAppByName: (name: string) =>
+    request<ActionMessage>("POST", "/processes/kill-by-name", { name }).then((res) => res.message),
 
-  getPrivacyTweaks: () => invoke<PrivacyTweakItem[]>("get_privacy_tweaks"),
-  setPrivacyTweak: (id: string, harden: boolean) =>
-    invoke<string>("set_privacy_tweak", { id, harden }),
-  restorePrivacyDefaults: () => invoke<string>("restore_privacy_defaults"),
-  checkGithubUpdates: () => invoke<UpdateCheckResult>("check_github_updates"),
-  getGithubCommunityStats: () => invoke<GithubCommunityStats>("get_github_community_stats"),
-
-  getHardwareSpec: () => invoke<HardwareSpec>("get_hardware_spec"),
-  getDiskHealth: () => invoke<DiskHealthInfo[]>("get_disk_health"),
-  getPowerPlans: () => invoke<PowerPlanInfo[]>("get_power_plans"),
-  setPowerPlan: (guid: string) => invoke<string>("set_power_plan", { guid }),
-  getAutostart: () => invoke<boolean>("get_autostart"),
-  setAutostart: (enabled: boolean) => invoke<string>("set_autostart", { enabled }),
-  exportHealthReport: () => invoke<string>("export_health_report"),
-  getBatteryHealth: () => invoke<BatteryHealthReport>("get_battery_health"),
-  getWakeLocks: () => invoke<WakeLockReport>("get_wake_locks"),
-  openInExplorer: (path: string) => invoke<string>("open_in_explorer", { path }),
-  runQuickAction: (action: string) => invoke<ActionResponse>("run_quick_action", { action }),
-  getUserHome: () => invoke<string>("get_user_home"),
-  hideToTray: () => invoke<void>("hide_to_tray"),
-  toggleWidget: () => invoke<boolean>("toggle_widget"),
-  setWidgetVisible: (visible: boolean) => invoke<boolean>("set_widget_visible", { visible }),
-  isWidgetVisible: () => invoke<boolean>("is_widget_visible"),
-  showMainWindow: () => invoke<void>("show_main_window"),
-  setAppLanguage: (language: AppLanguage) => invoke<boolean>("set_app_language", { language }),
-  sendNotification: (title: string, body: string) =>
-    invoke<void>("send_desktop_notification", { title, body }),
-
-  pickFolder: async (defaultPath?: string, title = "Pilih Folder"): Promise<string | null> => {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      defaultPath,
-      title,
-    });
-    return typeof selected === "string" ? selected : null;
-  },
-
-  pickFile: async (title = "Pilih File untuk Dipindai"): Promise<string | null> => {
-    const selected = await open({
-      directory: false,
-      multiple: false,
-      title,
-    });
-    return typeof selected === "string" ? selected : null;
-  },
-
-  openExternalUrl: (url: string) => openUrl(url),
+  getListeningPorts: () => request<ListeningPort[]>("GET", "/network/listening"),
 };

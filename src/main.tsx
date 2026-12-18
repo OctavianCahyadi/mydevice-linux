@@ -1,23 +1,17 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import App from "./App";
-import { WidgetHud } from "./components/WidgetHud";
+import { AuthGate } from "./components/AuthGate";
+import { setApiLanguage } from "./api";
+import { applyAppearance, loadSettings } from "./utils/settings";
 import "./index.css";
 
-function isWidgetWindow(): boolean {
-  if ((window as unknown as { __MYDEVICE_WIDGET__?: boolean }).__MYDEVICE_WIDGET__) {
-    return true;
-  }
-  try {
-    return getCurrentWebviewWindow().label === "widget";
-  } catch {
-    return window.location.hash === "#widget";
-  }
-}
-
-const widgetMode = isWidgetWindow();
+// Apply the saved look and language before the first paint and the first request.
+const initialSettings = loadSettings();
+applyAppearance(initialSettings);
+setApiLanguage(initialSettings.language);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>{widgetMode ? <WidgetHud /> : <App />}</React.StrictMode>
+  <React.StrictMode>
+    <AuthGate initialSettings={initialSettings} />
+  </React.StrictMode>
 );

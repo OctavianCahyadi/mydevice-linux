@@ -38,41 +38,22 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
     };
   }, [hours]);
 
-  // Ensure at least 2 points so SVG polyline renders cleanly on fresh install or single-sample windows
+  // Always draw at least two points, so a fresh install shows a flat line instead of nothing.
+  const livePoint = (timestamp: number, base?: HistoryPoint): HistoryPoint => ({
+    timestamp,
+    cpuPercent: liveCpu ?? base?.cpuPercent ?? 0,
+    ramPercent: liveRam ?? base?.ramPercent ?? 0,
+    loadAvg1: base?.loadAvg1 ?? 0,
+    netBytesPerSec: base?.netBytesPerSec ?? 0,
+    diskBytesPerSec: base?.diskBytesPerSec ?? 0,
+  });
   const displayPoints: HistoryPoint[] =
     points.length >= 2
       ? points
       : points.length === 1
-      ? [
-          points[0],
-          {
-            timestamp: Date.now(),
-            cpuPercent: liveCpu ?? points[0].cpuPercent,
-            ramPercent: liveRam ?? points[0].ramPercent,
-            gpuPercent: points[0].gpuPercent,
-            netBytesPerSec: points[0].netBytesPerSec,
-            diskBytesPerSec: points[0].diskBytesPerSec,
-          },
-        ]
+      ? [points[0], livePoint(Date.now(), points[0])]
       : liveCpu != null && liveRam != null
-      ? [
-          {
-            timestamp: Date.now() - 60_000,
-            cpuPercent: liveCpu,
-            ramPercent: liveRam,
-            gpuPercent: 0,
-            netBytesPerSec: 0,
-            diskBytesPerSec: 0,
-          },
-          {
-            timestamp: Date.now(),
-            cpuPercent: liveCpu,
-            ramPercent: liveRam,
-            gpuPercent: 0,
-            netBytesPerSec: 0,
-            diskBytesPerSec: 0,
-          },
-        ]
+      ? [livePoint(Date.now() - 60_000), livePoint(Date.now())]
       : [];
 
   const width = 720;
@@ -122,10 +103,10 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
         <div className="flex items-center gap-2">
           <TrendingUp className="w-4 h-4 text-cyan-400" />
           <span className="text-xs font-semibold text-slate-100">
-            {en ? "Historical Telemetry Trend" : "Riwayat Tren Telemetri"}
+            {en ? "History" : "Riwayat"}
           </span>
           <span className="text-[11px] text-slate-500 font-mono">
-            ({points.length} {en ? "min samples stored locally" : "sampel menit tersimpan lokal"})
+            ({points.length} {en ? "one-minute samples" : "sampel per menit"})
           </span>
         </div>
 
@@ -161,7 +142,11 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
       </div>
 
       <div className="rounded-lg bg-slate-950 border border-slate-800/80 p-2.5">
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-28 overflow-visible">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
+          className="w-full h-28 overflow-visible"
+        >
           {[25, 50, 75].map((lvl) => {
             const y = height - padY - (lvl / 100) * (height - padY * 2);
             return (
@@ -175,6 +160,7 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
                   className="text-slate-800"
                   strokeDasharray="3 4"
                   strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
                 />
               </g>
             );
@@ -186,6 +172,7 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
               strokeWidth="1.75"
               strokeLinejoin="round"
               strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
               points={ramPoly}
               opacity="0.85"
             />
@@ -197,6 +184,7 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
               strokeWidth="2"
               strokeLinejoin="round"
               strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
               points={cpuPoly}
             />
           )}
@@ -207,10 +195,10 @@ export const HistoryChart24h: React.FC<HistoryChart24hProps> = React.memo(({
             <Clock className="w-3 h-3" />
             {displayPoints.length > 0 ? fmtTime(displayPoints[0].timestamp) : "--:--"}
           </span>
-          <span>
+          <span className="hidden sm:inline text-center px-2 truncate">
             {en
-              ? "Auto-recorded every 1 min · Persists across restarts (24h ring buffer)"
-              : "Terekam otomatis tiap 1 menit · Tersimpan lokal meski aplikasi ditutup (ring buffer 24 jam)"}
+              ? "Recorded by the server every minute, even with no browser open · last 24 h kept"
+              : "Direkam server tiap menit, meski browser ditutup · 24 jam terakhir disimpan"}
           </span>
           <span>
             {displayPoints.length > 0

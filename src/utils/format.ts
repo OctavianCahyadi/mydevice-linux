@@ -13,7 +13,7 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec, 1)}/s`;
 }
 
-export function formatUptime(secs: number, lang: AppLanguage = "id"): string {
+export function formatUptime(secs: number, lang: AppLanguage = "en"): string {
   const days = Math.floor(secs / 86400);
   const hours = Math.floor((secs % 86400) / 3600);
   const mins = Math.floor((secs % 3600) / 60);
@@ -25,9 +25,4 @@ export function formatUptime(secs: number, lang: AppLanguage = "id"): string {
   if (days > 0) return `${days}h ${hours}j ${mins}m`;
   if (hours > 0) return `${hours}j ${mins}m`;
   return `${mins}m`;
-}
-
-export function formatDuration(ms: number, lang: AppLanguage = "id"): string {
-  if (ms < 1000) return `${ms} ms`;
-  return `${(ms / 1000).toFixed(2)} ${lang === "en" ? "s" : "dtk"}`;
 }

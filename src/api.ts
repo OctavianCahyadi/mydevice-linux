@@ -1,11 +1,22 @@
 import type {
   ActionMessage,
   AppLanguage,
+  CleanResult,
+  CleanerCategoryId,
+  CleanerScan,
+  DeleteFileResult,
   HistoryPoint,
+  InstalledOverview,
+  JobView,
+  LargeFile,
   ListeningPort,
+  PackageAction,
+  PackagePlan,
   ProcessEntry,
+  ScanView,
   SessionUser,
   SystemSnapshot,
+  UpdatesOverview,
 } from "./types";
 
 /** Fired on `window` when the server rejects the session (expired, revoked or server restarted). */
@@ -106,4 +117,38 @@ export const api = {
     request<ActionMessage>("POST", "/processes/kill-by-name", { name }).then((res) => res.message),
 
   getListeningPorts: () => request<ListeningPort[]>("GET", "/network/listening"),
+
+  getInstalledPackages: () => request<InstalledOverview>("GET", "/packages/installed"),
+  getPackageUpdates: () => request<UpdatesOverview>("GET", "/packages/updates"),
+  /** Simulates the operation on the server; nothing is changed. */
+  planPackages: (action: PackageAction, packages: string[] = []) =>
+    request<PackagePlan>("POST", "/packages/plan", { action, packages }),
+  /**
+   * Starts the operation as a background job. `confirmedRemovals` are the removals the
+   * administrator saw in the plan; the server refuses when its own list has more.
+   */
+  runPackages: (action: PackageAction, packages: string[] = [], confirmedRemovals: string[] = []) =>
+    request<JobView>("POST", "/packages/run", { action, packages, confirmedRemovals }),
+
+  /** Most recent background job, or null when none ran since the server started. */
+  getLatestJob: () => request<JobView | null>("GET", "/jobs/latest"),
+  getJob: (id: string, since: number) =>
+    request<JobView>("GET", `/jobs/${encodeURIComponent(id)}?since=${encodeURIComponent(since)}`),
+
+  scanCleaner: () => request<CleanerScan>("GET", "/cleaner/scan"),
+  runCleaner: (categoryIds: CleanerCategoryId[]) =>
+    request<CleanResult>("POST", "/cleaner/run", { categoryIds }),
+
+  startStorageScan: (path: string) => request<ScanView>("POST", "/storage/scan", { path }),
+  getStorageScan: (id: string) =>
+    request<ScanView>("GET", `/storage/scan/${encodeURIComponent(id)}`),
+  cancelStorageScan: (id: string) =>
+    request<ScanView>("POST", `/storage/scan/${encodeURIComponent(id)}/cancel`),
+  /** Size and modification time prove to the server it is still the file from the scan. */
+  deleteFile: (file: LargeFile) =>
+    request<DeleteFileResult>("POST", "/storage/delete-file", {
+      path: file.path,
+      size: file.size,
+      modified: file.modified,
+    }),
 };

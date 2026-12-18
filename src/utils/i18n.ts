@@ -11,6 +11,8 @@ const STRINGS = {
   id: {
     navOverview: "Ringkasan",
     navProcesses: "Proses & Port",
+    navStorage: "Penyimpanan",
+    navPackages: "Paket",
     navHelp: "Bantuan & Panduan",
     searchPlaceholder: "Cari halaman atau aksi...",
     overviewTitle: "Ringkasan Sistem",
@@ -25,6 +27,8 @@ const STRINGS = {
   en: {
     navOverview: "Overview",
     navProcesses: "Processes & Ports",
+    navStorage: "Storage",
+    navPackages: "Packages",
     navHelp: "Help & Guide",
     searchPlaceholder: "Jump to a page or run an action...",
     overviewTitle: "System Overview",

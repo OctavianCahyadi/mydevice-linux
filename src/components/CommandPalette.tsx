@@ -3,6 +3,8 @@ import {
   Search,
   Activity,
   Cpu,
+  HardDrive,
+  Package,
   HelpCircle,
   Globe,
   Sun,
@@ -55,6 +57,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     return [
       { id: "nav_dash", label: en ? "Open System Overview" : "Buka Ringkasan Sistem", category: nav, keywords: "home dashboard overview cpu ram memory load disk network ringkasan", icon: Activity, run: () => onNavigate("dashboard") },
       { id: "nav_proc", label: en ? "Open Processes & Listening Ports" : "Buka Proses & Port Aktif", category: nav, keywords: "process proses kill stop port listening pid nginx", icon: Cpu, run: () => onNavigate("processes") },
+      { id: "nav_storage", label: en ? "Open Storage: Disk Usage & Cleaner" : "Buka Penyimpanan: Penggunaan Disk & Pembersih", category: nav, keywords: "storage penyimpanan disk usage du folder largest files clean cleaner pembersih cache tmp log journal", icon: HardDrive, run: () => onNavigate("storage") },
+      { id: "nav_packages", label: en ? "Open Packages & Updates" : "Buka Paket & Pembaruan", category: nav, keywords: "packages paket apt update upgrade pembaruan security remove hapus autoremove", icon: Package, run: () => onNavigate("packages") },
       { id: "nav_help", label: en ? "Open Help & Guide" : "Buka Bantuan & Panduan", category: nav, keywords: "help bantuan guide panduan about tentang shortcut", icon: HelpCircle, run: () => onNavigate("help") },
       { id: "act_settings", label: en ? "Open Settings" : "Buka Pengaturan", category: look, keywords: "settings pengaturan alert threshold interval accent", icon: Settings, run: onOpenSettings },
       { id: "act_theme", label: en ? "Switch Dark / Light Mode" : "Ganti Mode Gelap / Terang", category: look, keywords: "theme tema dark light gelap terang", icon: Sun, run: onToggleLightMode },

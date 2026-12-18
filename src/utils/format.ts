@@ -26,3 +26,44 @@ export function formatUptime(secs: number, lang: AppLanguage = "en"): string {
   if (hours > 0) return `${hours}j ${mins}m`;
   return `${mins}m`;
 }
+
+/** Local date and time of a Unix timestamp (seconds), e.g. "18 Dec 2026, 14:05". */
+export function formatDateTime(unixSecs: number, lang: AppLanguage = "en"): string {
+  return new Date(unixSecs * 1000).toLocaleString(lang === "en" ? "en-GB" : "id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** "5 minutes ago" style distance from now for a Unix timestamp (seconds). */
+export function formatTimeAgo(unixSecs: number, lang: AppLanguage = "en"): string {
+  const secs = Math.max(0, Math.floor(Date.now() / 1000 - unixSecs));
+  const en = lang === "en";
+  if (secs < 60) return en ? "just now" : "baru saja";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return en ? `${mins} min ago` : `${mins} menit lalu`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return en ? `${hours} h ago` : `${hours} jam lalu`;
+  const days = Math.floor(hours / 24);
+  return en ? `${days} days ago` : `${days} hari lalu`;
+}
+
+export function formatCount(value: number, lang: AppLanguage = "en"): string {
+  return value.toLocaleString(lang === "en" ? "en-US" : "id-ID");
+}
+
+/** "1 file" / "3 files". Indonesian nouns have no plural form, so `many` is used as is. */
+export function formatQuantity(
+  value: number,
+  lang: AppLanguage,
+  one: string,
+  many: string,
+  indonesian: string
+): string {
+  const count = formatCount(value, lang);
+  if (lang !== "en") return `${count} ${indonesian}`;
+  return `${count} ${value === 1 ? one : many}`;
+}

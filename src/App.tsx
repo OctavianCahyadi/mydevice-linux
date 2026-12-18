@@ -18,6 +18,12 @@ import { DashboardPage } from "./pages/DashboardPage";
 const ProcessesPage = lazy(() =>
   import("./pages/ProcessesPage").then((m) => ({ default: m.ProcessesPage }))
 );
+const StoragePage = lazy(() =>
+  import("./pages/StoragePage").then((m) => ({ default: m.StoragePage }))
+);
+const PackagesPage = lazy(() =>
+  import("./pages/PackagesPage").then((m) => ({ default: m.PackagesPage }))
+);
 const HelpPage = lazy(() => import("./pages/HelpPage").then((m) => ({ default: m.HelpPage })));
 const SettingsModal = lazy(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
@@ -297,6 +303,21 @@ export default function App({ user, settings, onUpdateSettings, onLogout }: AppP
                   isVisible={pageVisible}
                   language={settings.language}
                   isRoot={snapshot?.isRoot ?? true}
+                  onToast={pushToast}
+                />
+              )}
+              {activeTab === "storage" && (
+                <StoragePage
+                  language={settings.language}
+                  disks={snapshot?.disks ?? []}
+                  isRoot={snapshot?.isRoot ?? true}
+                  onToast={pushToast}
+                />
+              )}
+              {activeTab === "packages" && (
+                <PackagesPage
+                  isVisible={pageVisible}
+                  language={settings.language}
                   onToast={pushToast}
                 />
               )}

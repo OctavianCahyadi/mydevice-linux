@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, Cpu, HelpCircle, LogOut, Settings, X } from "lucide-react";
+import { Activity, Cpu, HardDrive, HelpCircle, LogOut, Package, Settings, X } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 import { t } from "../utils/i18n";
 
@@ -43,6 +43,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }[] = [
     { id: "dashboard", label: t(language, "navOverview"), icon: Activity },
     { id: "processes", label: t(language, "navProcesses"), icon: Cpu },
+    { id: "storage", label: t(language, "navStorage"), icon: HardDrive },
+    { id: "packages", label: t(language, "navPackages"), icon: Package },
     { id: "help", label: t(language, "navHelp"), icon: HelpCircle },
   ];
 

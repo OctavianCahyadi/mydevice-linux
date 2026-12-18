@@ -2,12 +2,15 @@ import React from "react";
 import {
   Activity,
   BookOpen,
+  Brush,
   Cpu,
   ExternalLink,
   HelpCircle,
   Keyboard,
   KeyRound,
   Map,
+  Package,
+  PieChart,
   Radio,
   ShieldCheck,
 } from "lucide-react";
@@ -48,6 +51,21 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
           title: "Listening ports",
           desc: "All TCP and UDP sockets that accept connections, the process behind each one, and whether the port is bound to a public address or to loopback only.",
         },
+        {
+          icon: PieChart,
+          title: "Disk usage",
+          desc: "Scans a folder like du -x: sizes on disk, largest folders first, and the 50 largest files below it. Click a folder to go deeper. A file can be deleted from the list unless it is system data or a running process has it open.",
+        },
+        {
+          icon: Brush,
+          title: "Cleaner",
+          desc: "Frees space from the APT cache, old journal entries, stale files in /tmp, old rotated logs, crash dumps and package-manager caches. It shows the size first and deletes only the categories you tick.",
+        },
+        {
+          icon: Package,
+          title: "Packages",
+          desc: "Installed APT packages, pending updates with security updates marked, and unused dependencies. Every upgrade or removal is simulated first and shown for review; the output of apt-get is streamed while it runs.",
+        },
       ]
     : [
         {
@@ -64,6 +82,21 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
           icon: Radio,
           title: "Port aktif",
           desc: "Semua soket TCP dan UDP yang menerima koneksi, proses di baliknya, dan apakah port terikat ke alamat publik atau hanya loopback.",
+        },
+        {
+          icon: PieChart,
+          title: "Penggunaan disk",
+          desc: "Memindai folder seperti du -x: ukuran di disk, folder terbesar lebih dulu, dan 50 berkas terbesar di bawahnya. Klik folder untuk masuk lebih dalam. Berkas dapat dihapus dari daftar kecuali berupa data sistem atau sedang dibuka proses yang berjalan.",
+        },
+        {
+          icon: Brush,
+          title: "Pembersih",
+          desc: "Membebaskan ruang dari cache APT, entri jurnal lama, berkas usang di /tmp, log rotasi lama, crash dump, dan cache package manager. Ukuran ditampilkan lebih dulu dan hanya kategori yang Anda centang yang dihapus.",
+        },
+        {
+          icon: Package,
+          title: "Paket",
+          desc: "Paket APT terpasang, pembaruan yang tertunda dengan tanda pembaruan keamanan, dan dependensi yang tidak terpakai. Setiap pembaruan atau penghapusan disimulasikan dulu dan ditampilkan untuk ditinjau; keluaran apt-get dialirkan selama berjalan.",
         },
       ];
 
@@ -86,8 +119,16 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
           "The server refuses to stop PID 1, kernel threads, itself, core systemd services, D-Bus and the main SSH daemon, so a wrong click cannot lock you out of the machine.",
         ],
         [
+          "Protected package",
+          "The server refuses to remove packages the machine needs to boot or stay reachable: essential and required packages, apt, dpkg, systemd, sudo, the SSH server, the boot loader and the running kernel. It also refuses any removal that would drag one of them along.",
+        ],
+        [
+          "Permanent delete",
+          "A server has no recycle bin, so deleting a file or cleaning a category cannot be undone. That is why each one asks for confirmation, shows the size first, and why system locations and files in use are locked.",
+        ],
+        [
           "root vs user",
-          "Running the server as root lets it stop any process and see the owner of every port. As a normal user it can only stop that user's own processes.",
+          "Running the server as root lets it stop any process, see the owner of every port, read every folder, clean system caches and change packages. As a normal user it can only act on that user's own processes and files.",
         ],
       ]
     : [
@@ -108,21 +149,29 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
           "Server menolak menghentikan PID 1, thread kernel, dirinya sendiri, layanan inti systemd, D-Bus, dan daemon SSH utama, sehingga salah klik tidak membuat Anda terkunci dari mesin.",
         ],
         [
+          "Paket dilindungi",
+          "Server menolak menghapus paket yang dibutuhkan mesin untuk boot atau tetap dapat diakses: paket essential dan required, apt, dpkg, systemd, sudo, server SSH, boot loader, dan kernel yang sedang berjalan. Penghapusan yang ikut menyeret salah satunya juga ditolak.",
+        ],
+        [
+          "Hapus permanen",
+          "Server tidak memiliki tempat sampah, jadi menghapus berkas atau membersihkan kategori tidak dapat dibatalkan. Karena itu setiap aksi meminta konfirmasi, menampilkan ukurannya lebih dulu, dan lokasi sistem serta berkas yang sedang dipakai dikunci.",
+        ],
+        [
           "root vs user",
-          "Menjalankan server sebagai root memungkinkannya menghentikan proses apa pun dan melihat pemilik setiap port. Sebagai user biasa, ia hanya dapat menghentikan proses milik user itu sendiri.",
+          "Menjalankan server sebagai root memungkinkannya menghentikan proses apa pun, melihat pemilik setiap port, membaca semua folder, membersihkan cache sistem, dan mengubah paket. Sebagai user biasa, ia hanya dapat bertindak atas proses dan berkas milik user itu sendiri.",
         ],
       ];
 
   const roadmap: { phase: string; text: string; done: boolean }[] = en
     ? [
         { phase: "1", text: "Web server, login, live dashboard, processes, ports, history", done: true },
-        { phase: "2", text: "Storage tools, Linux cleaner, apt packages", done: false },
+        { phase: "2", text: "Storage tools, Linux cleaner, apt packages", done: true },
         { phase: "3", text: "Security page: SSH, ufw, journal, systemd units, cron", done: false },
         { phase: "4", text: "Deployment: systemd unit, reverse-proxy config, install script", done: false },
       ]
     : [
         { phase: "1", text: "Server web, login, dashboard langsung, proses, port, riwayat", done: true },
-        { phase: "2", text: "Alat penyimpanan, pembersih Linux, paket apt", done: false },
+        { phase: "2", text: "Alat penyimpanan, pembersih Linux, paket apt", done: true },
         { phase: "3", text: "Halaman keamanan: SSH, ufw, journal, unit systemd, cron", done: false },
         { phase: "4", text: "Deployment: unit systemd, konfigurasi reverse proxy, skrip instalasi", done: false },
       ];

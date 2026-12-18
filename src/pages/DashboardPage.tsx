@@ -438,9 +438,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <HardDrive className="w-3.5 h-3.5 text-slate-400" />
               {t(language, "storage")}
             </div>
-            <span className="text-[11px] text-slate-500">
-              {snapshot.disks.length} {en ? "partitions" : "partisi"}
-            </span>
+            <button
+              onClick={() => onNavigate("storage")}
+              className="flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-100 transition cursor-pointer"
+            >
+              {snapshot.disks.length} {en ? "partitions" : "partisi"} &middot;{" "}
+              {en ? "Analyze" : "Analisis"}
+              <ArrowRight className="w-3 h-3" />
+            </button>
           </div>
 
           <div className="space-y-2">

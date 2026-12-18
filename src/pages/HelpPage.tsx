@@ -156,7 +156,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         ],
         [
           "Firewall lockout guard",
-          "The server refuses a rule or a deletion that would block SSH, this web page or the address you are connected from. When the firewall is switched on and SSH or this page ends up blocked, it is switched off again at once.",
+          "The server refuses a rule or a deletion that would block SSH, this web page or the address you are connected from. When the firewall is switched on and SSH or this page ends up blocked, it is switched off again at once. Behind a reverse proxy on this server, \"this web page\" means the proxy's port (443).",
         ],
         [
           "Protected package",
@@ -194,7 +194,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         ],
         [
           "Pengaman firewall",
-          "Server menolak aturan atau penghapusan yang akan memblokir SSH, halaman web ini, atau alamat tempat Anda terhubung. Jika firewall diaktifkan lalu SSH atau halaman ini ternyata terblokir, firewall langsung dimatikan kembali.",
+          "Server menolak aturan atau penghapusan yang akan memblokir SSH, halaman web ini, atau alamat tempat Anda terhubung. Jika firewall diaktifkan lalu SSH atau halaman ini ternyata terblokir, firewall langsung dimatikan kembali. Di balik reverse proxy pada server ini, \"halaman web ini\" berarti port milik proxy (443).",
         ],
         [
           "Paket dilindungi",
@@ -215,13 +215,13 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         { phase: "1", text: "Web server, login, live dashboard, processes, ports, history", done: true },
         { phase: "2", text: "Storage tools, Linux cleaner, apt packages", done: true },
         { phase: "3", text: "Services, logs and security: systemd, journal, SSH, ufw, cron", done: true },
-        { phase: "4", text: "Deployment: systemd unit, reverse-proxy config, install script", done: false },
+        { phase: "4", text: "Deployment: systemd unit, reverse-proxy config, install script", done: true },
       ]
     : [
         { phase: "1", text: "Server web, login, dashboard langsung, proses, port, riwayat", done: true },
         { phase: "2", text: "Alat penyimpanan, pembersih Linux, paket apt", done: true },
         { phase: "3", text: "Layanan, log, dan keamanan: systemd, journal, SSH, ufw, cron", done: true },
-        { phase: "4", text: "Deployment: unit systemd, konfigurasi reverse proxy, skrip instalasi", done: false },
+        { phase: "4", text: "Deployment: unit systemd, konfigurasi reverse proxy, skrip instalasi", done: true },
       ];
 
   return (

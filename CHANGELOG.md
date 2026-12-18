@@ -3,6 +3,23 @@
 All notable changes to **MyDevice for Linux** are documented here. Entries from 3.0.1 down
 belong to the original Windows desktop app this project is based on.
 
+## [Unreleased] — Linux web edition, phase 4
+
+### Added
+- **Install script (`deploy/install.sh`):** installs MyDevice as the systemd service `mydevice`, asks for the web UI password (or reads it with `--password-stdin`), starts the service and waits until it answers. Running it again upgrades and keeps the login, the settings and the history. It downloads nothing, refuses before any change when the binary does not run here or the port is taken, and shows the service's last log lines when the start fails.
+- **Uninstall script (`deploy/uninstall.sh`):** removes the service and its program files; `--purge` also deletes the login, the history and the settings after a confirmation.
+- **systemd unit (`deploy/mydevice.service`):** `KillMode=process` and `OOMPolicy=continue`, so a package job started from the web UI survives a restart or an upgrade of the server; state in `/var/lib/mydevice` (owner only), settings in `/etc/default/mydevice`, and no endless restart loop with a setting that cannot work (five starts within 30 seconds, then systemd gives up).
+- **Reverse proxy configurations:** `deploy/Caddyfile` and `deploy/nginx.conf` for HTTPS with HSTS, the forwarded headers MyDevice needs, and an optional address allow list.
+- **Release archives:** `deploy/package.sh` builds the web UI and the server and packs them with the install files into `mydevice-linux-<version>-<cpu>.tar.gz` plus a SHA-256 file. With the `musl` target the binary has no library dependencies. A `Release` workflow builds the archives for `x86_64` and `aarch64` when a version tag is pushed and attaches them to a draft release.
+- **Deploy guide (`deploy/README.md`):** install, HTTPS, firewall, upgrade, removal and troubleshooting.
+
+### Changed
+- **Firewall lockout guard behind a reverse proxy:** when the request comes through a proxy on the same machine, the port to keep open is the proxy's port (taken from `X-Forwarded-Port`, the host name or the scheme, and only if that port really listens here). Before, nothing but SSH was protected in that setup, so switching the firewall on from the web UI could close port 443 and cut the page off.
+- The "switch on" dialog of the firewall shows the real owner of the web UI port (for example `nginx`).
+- **Stopping the server takes ten seconds at most.** Requests that are being answered get five seconds to finish, background work (a disk scan, a cleaner run) five more. Before, one client that never completed its request could hold a stop or restart until systemd killed the process.
+- CI lints the deploy scripts with `shellcheck`.
+- `AGENTS.md`: rules for the systemd unit, the install scripts and the forwarded headers.
+
 ## [Unreleased] — Linux web edition, phase 3
 
 ### Added

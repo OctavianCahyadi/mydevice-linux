@@ -26,7 +26,7 @@ Windows-only backend is being rewritten for Linux step by step.
 | 1 | Web server, login, live dashboard, processes, listening ports, 24 h history | **Done** |
 | 2 | Disk usage analyzer, Linux cleaner, APT packages and updates | **Done** |
 | 3 | Services, logs and security: systemd units, journal, SSH, ufw firewall, cron | **Done** |
-| 4 | Deployment: systemd unit, reverse-proxy config, install script, release builds | Planned |
+| 4 | Deployment: systemd unit, reverse-proxy config, install script, release builds | **Done** |
 
 ## Screenshots
 
@@ -125,6 +125,9 @@ Screenshots show demo data.
   rule that blocks an address.
 - **Firewall** — ufw status and rules, add and delete rules, switch the firewall on and off.
   The server refuses a change that would cut off SSH, the web UI or your own address.
+- **Runs as a service** — an install script sets up the systemd unit, asks for the password
+  and starts the server; running it again upgrades. Configurations for Caddy and Nginx are
+  included. See the [deploy guide](deploy/README.md).
 - **Safety rails** — PID 1, kernel threads, the server itself, core systemd services, D-Bus
   and the main SSH daemon cannot be stopped from the UI. A PID-reuse check prevents killing
   the wrong process from a stale list. Packages the machine needs to boot or stay reachable
@@ -145,6 +148,7 @@ Screenshots show demo data.
 | CSRF | Every non-GET API request must carry a custom header that other sites cannot send. |
 | Headers | Strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`; API responses are never cached. |
 | Network | Listens on `127.0.0.1:8787` by default. Nothing is reachable from outside until you add a reverse proxy or change the bind address. |
+| Reverse proxy | `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Port` are believed only when the request comes from the same machine. They give the visitor's address (login rate limit), the `Secure` cookie flag and the public port the firewall guard protects. |
 | Audit | Logins, failed logins, every stop request, package operation, cleaner run, file delete, service action and firewall change are logged with the signed-in user. |
 
 > [!WARNING]
@@ -168,7 +172,7 @@ Everything that changes the machine is built to be hard to get wrong:
 | Services | Only `.service` and `.timer` units that systemd knows, by exact name. Five actions: start, stop, restart, enable, disable. Stop, restart and disable ask for confirmation. Nothing is masked, edited or deleted. |
 | Protected services | SSH, D-Bus, networking, ufw, the `systemd-*` core services, login consoles, user sessions and MyDevice's own unit cannot be stopped, restarted or disabled. Starting and enabling them is allowed. |
 | Firewall rules | A rule is built from checked parts: an action (`allow`, `limit`, `deny`, `reject`), a port or port range, a protocol, a source address or network, and a short note. A delete names the rule number and its text; if the rule list changed in the meantime, nothing is deleted. |
-| Firewall lockout guard | A deny or reject rule for an SSH port, for the web UI port, or for a network that contains your own address is refused. So is deleting the rule that keeps SSH or the web UI reachable. When the firewall is switched on, the server checks the result and switches it off again at once if SSH or the web UI would be blocked. |
+| Firewall lockout guard | A deny or reject rule for an SSH port, for the web UI port, or for a network that contains your own address is refused. So is deleting the rule that keeps SSH or the web UI reachable. When the firewall is switched on, the server checks the result and switches it off again at once if SSH or the web UI would be blocked. The web UI port is the port your browser uses: the server's own port, or with a reverse proxy on the same machine the proxy's port (443). |
 | View only | SSH server settings, accounts, `authorized_keys`, cron jobs and timers are shown, never changed. A finding comes with the command to run yourself. |
 
 Deleting is permanent: a server has no recycle bin. That is why every delete asks for
@@ -184,14 +188,55 @@ confirmation and shows the size first.
 
 ## Getting started
 
-### Requirements
+### Install on a server
+
+MyDevice runs as a systemd service. Unpack a release archive on the server and run the
+installer in it. It asks for the password of the web UI, installs the service and starts it:
+
+```bash
+tar -xzf mydevice-linux-0.1.0-x86_64.tar.gz
+```
+
+```bash
+cd mydevice-linux-0.1.0-x86_64
+```
+
+```bash
+sudo ./install.sh
+```
+
+The archive comes from the [Releases page](https://github.com/OctavianCahyadi/mydevice-linux/releases)
+or from your own build with `deploy/package.sh`. The installer downloads nothing, and running
+it again upgrades without touching the login or the settings.
+
+The **[deploy guide](deploy/README.md)** has the details: how to build the archive, the
+installer's options, HTTPS with Caddy or Nginx, firewall, upgrade and removal.
+
+### Open the UI
+
+The service listens on `127.0.0.1:8787`, so nothing is reachable from outside yet.
+
+**Option A — SSH tunnel (quick, nothing exposed).** Run this on your own computer, then open
+<http://localhost:8787>:
+
+```bash
+ssh -L 8787:127.0.0.1:8787 user@your-server
+```
+
+**Option B — HTTPS reverse proxy** with a domain that points to the server. Ready-made
+configurations: [`deploy/Caddyfile`](deploy/Caddyfile) (certificate is automatic) and
+[`deploy/nginx.conf`](deploy/nginx.conf) (Let's Encrypt with `certbot`). Both send the
+visitor's address and the protocol on to MyDevice, which the login rate limit, the `Secure`
+cookie flag and the firewall lockout guard depend on.
+
+### Build from source
+
+Requirements:
 
 - Ubuntu 22.04 / 24.04 or another modern Linux distribution
 - Rust 1.95 or newer — install with [rustup](https://rustup.rs) (the `rustc` package from apt is too old)
 - Node.js 20 or newer and `npm`
 - `build-essential`
-
-### Build
 
 ```bash
 git clone https://github.com/OctavianCahyadi/mydevice-linux.git
@@ -206,9 +251,13 @@ cd server
 cargo build --release
 ```
 
-The result is a single file: `server/target/release/mydevice-server`.
+The result is a single file: `server/target/release/mydevice-server`. Install it as a service
+with `sudo deploy/install.sh`, or pack it for another machine with `deploy/package.sh`
+(see the [deploy guide](deploy/README.md)).
 
-### Set the login and start
+### Run it by hand
+
+To try it without installing anything:
 
 ```bash
 # Create the account (asks for the password twice). Default username: admin
@@ -227,38 +276,6 @@ services and firewall state are listed but cannot be changed, firewall rules and
 sign-in log cannot be read, the journal shows only that user's own messages (unless the user
 is in the `adm` or `systemd-journal` group), and the security checks that depend on them are
 reported as "not checked".
-
-### Open the UI
-
-**Option A — SSH tunnel (quick, nothing exposed).** Run this on your own computer, then open
-<http://localhost:8787>:
-
-```bash
-ssh -L 8787:127.0.0.1:8787 user@your-server
-```
-
-**Option B — HTTPS reverse proxy.** With [Caddy](https://caddyserver.com) and a domain that
-points to the server, the certificate is automatic:
-
-```caddyfile
-monitor.example.com {
-    reverse_proxy 127.0.0.1:8787
-}
-```
-
-With Nginx, forward the client address and the protocol so that rate limiting and the
-`Secure` cookie flag work:
-
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8787;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-}
-```
-
-A systemd unit, ready-made proxy configs and an install script arrive in phase 4.
 
 ## Configuration
 
@@ -283,6 +300,9 @@ echo 'a-long-password' | mydevice-server set-password --password-stdin   # for s
 
 Changing the password signs out every open session within a minute; no restart is needed.
 
+The installed service reads `MYDEVICE_BIND` and `MYDEVICE_LOG_LEVEL` from
+`/etc/default/mydevice` and keeps its data in `/var/lib/mydevice`.
+
 ## Development
 
 ```bash
@@ -299,6 +319,7 @@ Checks to run before a commit:
 
 ```bash
 npm run build
+shellcheck deploy/*.sh   # when a deploy script changed
 cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
@@ -323,6 +344,7 @@ flowchart LR
 | :--- | :--- |
 | `server/` | Rust server: API, authentication, Linux monitoring, embedded web UI |
 | `src/` | React web UI |
+| `deploy/` | systemd unit, install and uninstall scripts, reverse proxy configurations, release packaging |
 | `legacy/` | Original Windows code that is not ported yet (reference only, not built) |
 
 ### API
@@ -390,7 +412,11 @@ All routes are under `/api` and return JSON. Errors look like `{ "error": "messa
   server is safe.
 - SSH settings, accounts, keys and cron jobs are view only. Services cannot be created,
   edited or masked.
-- systemd is required for the Services and Logs pages.
+- systemd is required for the Services and Logs pages, and for the install script.
+- The web UI needs a host name of its own behind a reverse proxy. It cannot be served under
+  a path of another site.
+- The install script and the proxy configurations were tested on Ubuntu 24.04 (x86_64). The
+  `aarch64` release build uses the same steps but has not been run yet.
 - Alerts appear only while the page is open; there are no e-mail or chat notifications yet.
 
 ## Credits & license

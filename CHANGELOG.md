@@ -1,6 +1,28 @@
 # Changelog
 
-All notable changes to **MyDevice** are documented here.
+All notable changes to **MyDevice for Linux** are documented here. Entries from 3.0.1 down
+belong to the original Windows desktop app this project is based on.
+
+## [0.1.0] - 2026-12-18 — Linux web edition, phase 1
+
+### Added
+- **`mydevice-server` (Rust, axum):** a single binary that serves the web UI and a JSON API. Replaces the Tauri desktop shell.
+- **Login:** one admin account with an Argon2id password hash, set from the command line (`mydevice-server set-password`). In-memory sessions in an `HttpOnly`, `SameSite=Strict` cookie (12 h idle, 7 days maximum), login rate limit with lockout, CSRF header check, strict security headers, audit log lines.
+- **Linux monitoring:** CPU, per-thread load, memory with cache/buffers split, swap, load average, disk I/O from `/proc/diskstats`, network totals and per-interface rates, storage partitions without snap/container noise, temperatures, optional NVIDIA GPU.
+- **24-hour history:** recorded by the server every minute, also with no browser open.
+- **Process manager:** owner and command line per process, grouped view, `SIGTERM` then `SIGKILL` after 2 seconds, kill-tree, PID-reuse guard, protected system processes.
+- **Listening ports:** TCP/UDP sockets read from `/proc/net`, owning process, Public / Local badge.
+- **Web UI:** login page, session handling, connection-lost indicator, responsive layout with a mobile drawer, load average and memory breakdown cards, network interface list.
+
+### Changed
+- Frontend talks to the server with `fetch` instead of Tauri IPC; settings are stored per browser.
+- Disk alert is now a "used %" threshold applied to every mounted partition (was free GB on drive C:).
+- CI runs on Ubuntu: frontend build, `cargo fmt`, `cargo clippy`, `cargo test` for `server/`.
+- `AGENTS.md`, issue and pull-request templates updated for the Linux server.
+
+### Removed
+- Windows-only features from the UI: tray icon, floating HUD, Focus mode, Auto-Booster, power plans, RAM trim, Quick Clean, Quick Diagnose, per-app bandwidth and firewall block, HTML report. Unported code is kept under `legacy/` as reference.
+- Windows release workflow (a Linux release workflow comes with phase 4).
 
 ## [3.0.1] - 2026-12-13
 

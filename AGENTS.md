@@ -2,6 +2,8 @@
 
 This repository follows strict open-source engineering, security, and GitHub Flow standards. Both human contributors and AI coding agents MUST follow these rules.
 
+The project is the Linux web edition of MyDevice: a Rust server (`server/`) that serves a React web UI (`src/`). Code under `legacy/` is the original Windows desktop app and is kept as reference only.
+
 ## 1. Branching Strategy (GitHub Flow)
 - **NEVER push directly to `main`** after the initial repository setup.
 - Always create a dedicated branch from the latest `main` before making changes:
@@ -22,17 +24,21 @@ Use clear, atomic Conventional Commits:
 - `chore(scope): configure ...`
 
 ## 3. Security & Privacy First
-- **Never commit** `.env`, credentials, API keys (e.g., VirusTotal keys), tokens, private keys, or personal logs.
-- All system-modifying features (cleaner, process killer, startup deletion, power plans) MUST:
-  - Prefer safe/reversible operations (e.g., Recycle Bin via `trash`) where possible.
-  - Validate inputs strictly (no command injection in PowerShell/CMD calls).
-  - Use `CREATE_NO_WINDOW` (`0x08000000`) for background Windows subprocesses.
-  - Handle non-Administrator permissions gracefully without crashing.
+- **Never commit** `.env`, credentials, API keys, tokens, private keys, password hashes (`auth.json`), or personal logs.
+- The web UI is reachable over the network, so every API route except `/api/health` and `/api/auth/login` MUST require an authenticated session, and every state-changing route MUST go through the CSRF header check.
+- Do not weaken the defaults (localhost bind, session lifetime, cookie flags, login rate limit, security headers) without a security review in the Pull Request.
+- All system-modifying features (process killer, cleaner, package, service and firewall actions) MUST:
+  - Prefer safe/reversible operations where possible (`SIGTERM` before `SIGKILL`, trash before delete).
+  - Validate inputs strictly. Never build a shell command string from user input: pass arguments as a list to `std::process::Command` and never go through `sh -c`.
+  - Keep the protected-process rules (PID 1, kernel threads, the server itself, core systemd services, the main SSH daemon) intact.
+  - Handle non-root permissions gracefully without crashing.
+  - Write an audit line with `tracing` that names the signed-in user and the target.
+- Never log passwords, session tokens, or cookie values.
 
 ## 4. Mandatory Self-Review & Verification Before Commit
 Before staging and committing any change:
 1. Run `git status` and `git diff` to audit every modified and untracked file.
 2. Verify frontend typecheck & build: `npm run build` (`tsc && vite build`).
-3. Verify Rust backend compiles cleanly: `cargo check` (inside `src-tauri/`).
-4. Test runtime behavior on Windows when modifying UI, Tauri windowing, or native system APIs.
+3. Verify the Rust server inside `server/`: `cargo fmt --check`, `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+4. Test runtime behavior on Linux in a real browser against a running `mydevice-server` when modifying the UI, authentication, or system APIs.
 5. Keep diffs focused and cleanly scoped to the current branch's purpose.

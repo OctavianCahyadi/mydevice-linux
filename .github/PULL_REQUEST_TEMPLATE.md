@@ -13,8 +13,8 @@
 
 ## Verification & Testing
 - [ ] `npm run build` (`tsc && vite build`) passes with zero errors
-- [ ] `cargo check` in `src-tauri/` passes with zero errors
-- [ ] Tested manually on Windows 10/11 (both standard user and Administrator mode if applicable)
+- [ ] `cargo check --all-targets`, `cargo clippy --all-targets` and `cargo test` in `server/` pass with zero errors
+- [ ] Tested manually on Ubuntu (as root and as a normal user if the change touches processes, ports or files)
 - [ ] Verified no sensitive files, API keys, or build artifacts are included
 
 ## Screenshots (if UI changed)

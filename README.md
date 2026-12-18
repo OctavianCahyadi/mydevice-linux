@@ -1,218 +1,253 @@
 <div align="center">
-  <img src="public/logo.png" alt="MyDevice Logo" width="112" height="112" />
-  <h1>MyDevice</h1>
-  <p><strong>Lightweight, open-source Windows desktop app for system monitoring, safe storage cleaning, and local security auditing — built with Rust &amp; Tauri v2.</strong></p>
+  <img src="public/logo.png" alt="MyDevice Logo" width="96" height="96" />
+  <h1>MyDevice for Linux</h1>
+  <p><strong>Self-hosted server monitor for Ubuntu VPS with a web UI protected by login — one small Rust binary, no agent, no cloud, no telemetry.</strong></p>
 
   <p>
-    <a href="https://github.com/mosyahi/mydevice/releases/latest"><img src="https://img.shields.io/github/v/release/mosyahi/mydevice?label=Release&color=10b981" alt="Latest Release" /></a>
-    <a href="https://github.com/mosyahi/mydevice/releases"><img src="https://img.shields.io/github/downloads/mosyahi/mydevice/total?label=Total%20Downloads&color=06b6d4" alt="Total Downloads" /></a>
-    <a href="https://github.com/mosyahi/mydevice/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mosyahi/mydevice/ci.yml?label=CI" alt="CI Status" /></a>
-    <a href="https://github.com/mosyahi/mydevice/stargazers"><img src="https://img.shields.io/github/stars/mosyahi/mydevice?style=flat&logo=github" alt="GitHub Stars" /></a>
-    <a href="https://saweria.co/mosyahi"><img src="https://img.shields.io/badge/Support-Saweria-f59e0b?logo=buymeacoffee&logoColor=white" alt="Support on Saweria" /></a>
-    <img src="https://img.shields.io/badge/Rust-1.80+-orange?logo=rust&logoColor=white" alt="Rust" />
-    <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows&logoColor=white" alt="Windows" />
+    <img src="https://img.shields.io/badge/Platform-Ubuntu%20%2F%20Linux-E95420?logo=ubuntu&logoColor=white" alt="Linux" />
+    <img src="https://img.shields.io/badge/Rust-1.95+-orange?logo=rust&logoColor=white" alt="Rust" />
+    <img src="https://img.shields.io/badge/UI-React%2018%20%2B%20Tailwind%20v4-38bdf8" alt="React" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT License" /></a>
   </p>
 
-  <p>
-    <a href="#screenshots">Screenshots</a> &bull;
-    <a href="#why-mydevice">Why MyDevice</a> &bull;
-    <a href="#features">Features</a> &bull;
-    <a href="#safety--privacy">Safety &amp; Privacy</a> &bull;
-    <a href="#architecture">Architecture</a> &bull;
-    <a href="#getting-started">Getting Started</a> &bull;
-    <a href="CHANGELOG.md">Changelog</a>
-  </p>
-
-  <br />
-
-  <img src="docs/screenshots/dashboard.png" alt="MyDevice System Overview Dashboard" width="100%" />
+  <img src="docs/screenshots/dashboard.png" alt="MyDevice system overview" width="100%" />
 </div>
 
 ---
 
+This project is a Linux rework of [MyDevice](https://github.com/mosyahi/mydevice), the Windows
+desktop monitor by Mosyahi. The desktop shell (Tauri) is replaced by a web server, and the
+Windows-only backend is being rewritten for Linux step by step.
+
+## Status
+
+| Phase | Scope | State |
+| :---: | :--- | :--- |
+| 1 | Web server, login, live dashboard, processes, listening ports, 24 h history | **Done** |
+| 2 | Storage tools, Linux cleaner, apt packages | Planned |
+| 3 | Security page: SSH, ufw, journal, systemd units, cron | Planned |
+| 4 | Deployment: systemd unit, reverse-proxy config, install script, release builds | Planned |
+
 ## Screenshots
+
+Screenshots show demo data.
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/storage.png" alt="Storage & Dev Cleaner" /><br />
-      <sub><strong>Safe &amp; Developer Cleaner</strong> — Temp (&gt;24h), browser cache, npm/Cargo/Pip &amp; Windows Update</sub>
+      <img src="docs/screenshots/processes.png" alt="Process manager" /><br />
+      <sub><strong>Processes</strong> — grouped by application, with owner and command line</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/tools.png" alt="System Tools & Privacy Tweaker" /><br />
-      <sub><strong>System Tools</strong> — Power Plans, Auto-Booster, S.M.A.R.T., Battery Wattage &amp; Wake-Lock Detective</sub>
+      <img src="docs/screenshots/ports.png" alt="Listening ports" /><br />
+      <sub><strong>Listening ports</strong> — which process owns a port and whether it is public</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/command-palette.png" alt="Command Palette Ctrl+K" /><br />
-      <sub><strong>Command Palette (<code>Ctrl+K</code>)</strong> — jump to any page or run quick actions from the keyboard</sub>
+      <img src="docs/screenshots/login.png" alt="Login page" /><br />
+      <sub><strong>Login</strong> — single admin account, rate-limited</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/help.png" alt="Help & Guide" /><br />
-      <sub><strong>Built-in Guide &amp; Update Checker</strong> — full English &amp; Indonesian support</sub>
+      <img src="docs/screenshots/dashboard-light.png" alt="Light theme" /><br />
+      <sub><strong>Light theme</strong> — English and Indonesian UI, four accent colors</sub>
     </td>
   </tr>
 </table>
 
----
-
-## Why MyDevice?
-
-Most Windows utilities either bundle ads and upsells, eat hundreds of megabytes of RAM, or make you install five different apps for basic maintenance.
-
-MyDevice combines live hardware monitoring, fast Rust disk tools, safe cleanup, and local security checks in one small native Windows app — free, open-source, and completely local.
-
-| Metric | MyDevice v3.0.1 | Commercial Cleaners | Electron Utilities |
-| :--- | :---: | :---: | :---: |
-| **Installer Size** | **~3.7 MB (NSIS, LTO)** | 40 – 90 MB | 80 – 150 MB |
-| **Idle CPU (`mydevice.exe`)** | **~0.1 – 0.3% (Win32/PDH)** | 1 – 5% + services | 1 – 4% |
-| **Background RAM (Tray)** | **~18 MB (Auto-Trim)** | 100 – 300 MB | 180 – 450 MB |
-| **Telemetry / Tracking** | **None (100% Local)** | Often included | Varies |
-| **Ads / Upsell Popups** | **None** | Frequent | Rare |
-| **Disk & Duplicate Engine** | **Rust (`jwalk` + `BLAKE3` + `rayon`)** | Proprietary | Single-threaded JS |
-| **Language & Themes** | **EN / ID + Dark/Light + 4 Accents** | Limited | Varies |
-| **License** | **MIT Open Source** | Closed source | Varies |
-
----
-
 ## Features
 
-### 1. System Overview & Quick Diagnose
-- **1-Click Quick Diagnose ("Why Is My PC Slow / Hot?"):** Checks CPU spikes, thermal throttling, RAM pressure, Disk I/O, low Drive C: space, and heavy startup apps in under 50 ms — with direct fix buttons (*Safe RAM Trim*, *Quick Clean*, *Power Saver*, *Processes*).
-- **Live Taskbar Temperature Icon:** Renders a color-coded temperature badge (`<55°C` Blue, `55–74°C` Amber, `>=75°C` Red) right in the Windows System Tray via native PDH thermal counters, with live hover tooltip (Temp, CPU, RAM, GPU, Battery).
-- **24-Hour Local History:** Keeps a lightweight local ring buffer (`%LOCALAPPDATA%\MyDevice\telemetry_24h.json`, ~90 KB max) for `1H` / `6H` / `24H` CPU & RAM charts.
-- **Hardware & Network Telemetry:** Per-core CPU matrix, RAM/Swap, 64-bit GPU VRAM (`nvidia-smi` + 64-bit Windows Registry for Intel Arc / AMD / iGPU), physical disk Read/Write speeds, Wi-Fi signal/link speed, and live ping.
+- **Live overview** — CPU (total and per thread), memory with cache/buffers split, swap, load
+  average, network and disk I/O, storage partitions, network interfaces, temperatures and
+  NVIDIA GPU when present.
+- **24-hour history** — the server records one sample per minute on its own, also while no
+  browser is open, and keeps the last 24 hours on disk.
+- **Process manager** — every user-space process with owner, command line, CPU and memory.
+  Multi-process services (nginx, php-fpm, postgres) are grouped. Stopping sends `SIGTERM`
+  first and `SIGKILL` after 2 seconds.
+- **Listening ports** — TCP and UDP sockets read from `/proc`, the owning process, and a
+  Public / Local badge (wildcard or public bind address vs. loopback).
+- **Safety rails** — PID 1, kernel threads, the server itself, core systemd services, D-Bus
+  and the main SSH daemon cannot be stopped from the UI. A PID-reuse check prevents killing
+  the wrong process from a stale list.
+- **On-screen alerts** — sustained high CPU or RAM and almost-full partitions.
+- **English / Indonesian UI**, dark and light theme, command palette (`Ctrl+K`), responsive
+  layout for phones.
 
-### 2. Process Manager, Dev Port Killer & App Bandwidth
-- **Grouped App View:** Merges multi-process apps (Chrome, Brave, Edge, VS Code, Electron) into a single expandable row showing total RAM, CPU, and PID count.
-- **Dev Port Killer:** Lists listening TCP/UDP ports with `DEV` tags (`3000`, `5173`, `8000`, `8080`, `3306`, `5432`, etc.) so stuck dev servers can be closed in one click.
-- **Per-App Bandwidth & Firewall Block:** Tracks live I/O throughput and remote hosts per app via Win32 `GetProcessIoCounters`, with 1-click **Block Internet**.
-- **Self & System Protection:** Critical Windows processes (`System`, `csrss.exe`, `lsass.exe`, `svchost.exe`, `explorer.exe`) and MyDevice's own WebView2 UI cannot be accidentally killed.
+## Security model
 
-### 3. Storage, File Lock Hunter & Winget App Updater
-- **Safe System & Dev Cleaner:** Previews exact sizes before cleaning:
-  - `%TEMP%` and `C:\Windows\Temp` with a **24-hour grace period** so active installers and running apps are never disrupted.
-  - Browser cache (Chrome, Edge, Brave, Firefox) — **never touches logins, cookies, or bookmarks**.
-  - Developer caches (`npm`, `pnpm`, `Yarn`, `Cargo`, `pip`, `uv`, `Gradle`) and Windows Update download cache (safely pauses/restarts `wuauserv` & `BITS` as Admin).
-  - **GPU Shader Cache** (`D3DSCache`, `NVIDIA\DXCache`, `AMD\DxCache`) and **Recycle Bin** are strictly opt-in (never auto-checked).
-- **File Lock Hunter (`rstrtmgr.dll`, < 5 ms):** Pick any stuck file or folder to immediately see which process is holding a lock, open its path, or close it safely.
-- **1-Click Winget App Updater:** Scan outdated Windows apps on demand inside *Installed Apps* and update individually or in batch via official `winget`.
-- **Visual Treemap, BLAKE3 Duplicates & Dev Project Junk:** Interactive folder treemap, 3-stage parallel BLAKE3 duplicate finder (protects game/app folders like `Steam`, `Epic`, `Riot` and `.exe`/`.dll`/`.pak` binaries), and scanner for heavy `node_modules`, Rust `target`, `.venv`, and `.next` folders — all deletions go to the Recycle Bin.
+| Area | Behavior |
+| :--- | :--- |
+| Account | One admin account. The password is stored as an Argon2id hash in `auth.json` (mode `0600`). The server refuses to start until a password is set. |
+| Password rules | At least 10 characters, not equal to the username. Set and changed only from the server's command line. |
+| Sessions | Random 256-bit token in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` behind HTTPS). Ends after 12 h without activity, after 7 days at most, on password change and on server restart. |
+| Brute force | 5 login attempts per client address in 15 minutes, then a 15-minute lockout. |
+| CSRF | Every non-GET API request must carry a custom header that other sites cannot send. |
+| Headers | Strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`; API responses are never cached. |
+| Network | Listens on `127.0.0.1:8787` by default. Nothing is reachable from outside until you add a reverse proxy or change the bind address. |
+| Audit | Logins, failed logins and every stop request are logged with the signed-in user. |
 
-### 4. Security Center, DNS Speed Switcher & Hosts Shield
-- **Windows Security Audit (0–100):** Checks Defender & third-party antivirus (`SecurityCenter2`), Firewall profiles, UAC (`EnableLUA` & `ConsentPromptBehaviorAdmin`), BitLocker, Windows Update recency, SmartScreen, RDP exposure, and Controlled Folder Access.
-- **DNS Speed Switcher & Parallel UDP Benchmark:** Measures live DNS response latency in parallel (pure Rust UDP queries) across Cloudflare (`1.1.1.1`), Cloudflare Malware Shield (`1.1.1.2`), AdGuard Block Ads (`94.140.14.14`), Quad9 (`9.9.9.9`), Google (`8.8.8.8`), and Automatic (DHCP) — switches in 1 click and flushes DNS automatically.
-- **Windows Hosts File Shield:** Inspects `System32\drivers\etc\hosts`, separates `local`, `adblock`, and `suspicious` entries (external IP redirects or malware blocking AV/Windows Update), and creates a timestamped backup before neutralizing suspicious lines.
-- **Watchdog, Firewall Blocker, LAN & File Scanner:** Real-time alerts on Camera/Mic access or new Startup entries, 1-click Firewall app blocker, local ARP LAN scanner, Threat Radar, Crash/Event Log viewer, and multi-hash File Scanner (MD5, SHA-1, SHA-256, BLAKE3 + Authenticode + optional VirusTotal v3).
+> [!WARNING]
+> Do not expose the server over plain HTTP. The login password and the session cookie would
+> travel unencrypted. Use an SSH tunnel or an HTTPS reverse proxy (see below).
 
-### 5. System Tools, Auto-Booster & Battery Pro
-- **Auto-Booster (Smart App Rules):** Pick games or heavy apps from your currently running apps (or any `.exe`) to automatically switch to *High Performance*, trim idle RAM, open the Mini HUD, and mute non-critical alerts — then restore everything when closed.
-- **Battery Health, Live Wattage & Insomnia Detective:** Displays Design vs. Full Charge capacity (with automatic fallback for modern ACPI/Lenovo laptops), cycle count, real-time discharge/charge wattage (`W`/`mW`) & voltage, plus `powercfg /requests` wake-lock detection to spot what is keeping your laptop awake.
-- **SSD S.M.A.R.T. (with Native NVMe Fallback):** Reads drive health, temperature, wear level, and Power-On Hours (including native Win32 NVMe Health Log Page `0x02` fallback when WMI omits Power-On Hours).
-- **Privacy Tweaker, Power Plans & HTML Report:** Reversible Windows HKCU privacy toggles, 1-click Power Plan switcher (locale-independent GUID parser), and standalone styled HTML Health Report export.
+## Getting started
 
----
+### Requirements
 
-## Safety & Privacy
+- Ubuntu 22.04 / 24.04 or another modern Linux distribution
+- Rust 1.95 or newer — install with [rustup](https://rustup.rs) (the `rustc` package from apt is too old)
+- Node.js 20 or newer and `npm`
+- `build-essential`
 
-- **100% Local, Zero Telemetry:** No analytics, no tracking, no accounts. Network requests only happen when you ask for them (ping, DNS benchmark, optional VirusTotal lookup with your own key, Winget update, or GitHub update/release info on the Help page).
-- **Hardened Execution:**
-  - Strict Content Security Policy (CSP) and isolated Tauri v2 window capabilities.
-  - Zero `cmd.exe` calls — file opening and UAC elevation use native Win32 `ShellExecuteW`, and untrusted paths passed to PowerShell are Base64-encoded over `stdin` (`Stdio::piped`).
-  - Symlink and NTFS reparse-point (`FILE_ATTRIBUTE_REPARSE_POINT`) protection across cleaner and trash operations, plus OneDrive cloud-only placeholder skipping in Duplicate Finder.
-  - All user-triggered file/folder deletions move items to the Windows Recycle Bin (`trash` crate on a dedicated COM STA thread).
+### Build
 
----
+```bash
+git clone https://github.com/OctavianCahyadi/mydevice-linux.git
+cd mydevice-linux
+
+# 1. Build the web UI (output: dist/)
+npm ci
+npm run build
+
+# 2. Build the server. The web UI is embedded into the binary.
+cd server
+cargo build --release
+```
+
+The result is a single file: `server/target/release/mydevice-server`.
+
+### Set the login and start
+
+```bash
+# Create the account (asks for the password twice). Default username: admin
+sudo ./target/release/mydevice-server set-password
+
+# Start the server on 127.0.0.1:8787
+sudo ./target/release/mydevice-server
+```
+
+Running as root lets the server stop any process and see the owner of every port. It also
+works as a normal user, with these limits: it can only stop that user's own processes, and
+the owner of some ports is hidden.
+
+### Open the UI
+
+**Option A — SSH tunnel (quick, nothing exposed).** Run this on your own computer, then open
+<http://localhost:8787>:
+
+```bash
+ssh -L 8787:127.0.0.1:8787 user@your-server
+```
+
+**Option B — HTTPS reverse proxy.** With [Caddy](https://caddyserver.com) and a domain that
+points to the server, the certificate is automatic:
+
+```caddyfile
+monitor.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+With Nginx, forward the client address and the protocol so that rate limiting and the
+`Secure` cookie flag work:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+A systemd unit, ready-made proxy configs and an install script arrive in phase 4.
+
+## Configuration
+
+| Flag | Environment variable | Default | Purpose |
+| :--- | :--- | :--- | :--- |
+| `--bind` | `MYDEVICE_BIND` | `127.0.0.1:8787` | Address and port to listen on |
+| `--data-dir` | `MYDEVICE_DATA_DIR` | see below | Where `auth.json` and the history file live |
+| — | `MYDEVICE_LOG_LEVEL` | `info` | Log verbosity (`error`, `warn`, `info`, `debug`, `trace`) |
+
+Data directory, first match wins: `--data-dir` / `MYDEVICE_DATA_DIR`, systemd's
+`STATE_DIRECTORY`, `/var/lib/mydevice` when running as root, `$XDG_DATA_HOME/mydevice`,
+`~/.local/share/mydevice`.
+
+Commands:
+
+```bash
+mydevice-server                      # start the web server (same as "serve")
+mydevice-server set-password         # create the account or change its password
+mydevice-server set-password --username alice
+echo 'a-long-password' | mydevice-server set-password --password-stdin   # for scripts
+```
+
+Changing the password signs out every open session within a minute; no restart is needed.
+
+## Development
+
+```bash
+# Terminal 1: API server (needs a password in its data dir first)
+cd server
+cargo run -- --data-dir ./dev-data set-password
+cargo run -- --data-dir ./dev-data
+
+# Terminal 2: web UI with hot reload on http://localhost:1420 (proxies /api to :8787)
+npm run dev
+```
+
+Checks to run before a commit:
+
+```bash
+npm run build
+cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    UI["React 18 + TypeScript + Tailwind v4<br/>Frameless UI • Command Palette • EN/ID"] <-->|Tauri v2 Typed IPC| Core["Rust Backend (src-tauri/src)"]
-    Core --> Mon["monitor.rs &amp; win_telemetry.rs<br/>Win32/PDH • NVMe SMART • 64-bit GPU • Process Guard"]
-    Core --> Diag["diagnostics.rs<br/>&lt;50ms Root-Cause Engine"]
-    Core --> Sto["storage.rs &amp; file_lock.rs<br/>jwalk • BLAKE3 • rstrtmgr.dll • Winget • trash"]
-    Core --> Sec["security.rs &amp; network_shield.rs<br/>Audit • Firewall • UDP DNS Bench • Hosts Shield"]
-    Core --> Tls["tools.rs &amp; i18n.rs<br/>Battery Wattage • Wake-Locks • Powercfg • HTML Report"]
-    Core --> Sys["Desktop Shell (lib.rs)<br/>Single-Instance • Tray Temp Icon • Hotkey • Mini HUD"]
+    Browser["Browser<br/>React 18 + TypeScript + Tailwind v4"] <-->|"HTTPS · JSON /api · session cookie"| Proxy["Reverse proxy<br/>(Caddy / Nginx, optional)"]
+    Proxy <--> Server["mydevice-server (Rust, axum)"]
+    Server --> Auth["auth.rs<br/>Argon2id · sessions · rate limit · CSRF"]
+    Server --> Mon["monitor.rs<br/>sysinfo · /proc · signals"]
+    Server --> Ports["ports.rs<br/>/proc/net · socket owners"]
+    Server --> Hist["history.rs<br/>24 h ring buffer on disk"]
+    Server --> Static["static_files.rs<br/>embedded web UI"]
 ```
 
----
-
-## Shortcuts & System Tray
-
-| Control | Action |
+| Path | Content |
 | :--- | :--- |
-| `Ctrl + K` | Open Command Palette (navigation & quick actions) |
-| `Ctrl + Shift + M` | Global hotkey to show / hide MyDevice from anywhere |
-| `Esc` | Close active modal or Command Palette |
-| **Tray Left-Click** | Restore and focus main window |
-| **Tray Hover** | Live tooltip (`Temp \| CPU % \| RAM \| GPU \| Battery`) |
-| **Tray Right-Click** | Open app, Quick Diagnose, Safe RAM Trim, Flush DNS, toggle Mini HUD / Taskbar Temp, Power Plan submenu, or Quit |
+| `server/` | Rust server: API, authentication, Linux monitoring, embedded web UI |
+| `src/` | React web UI |
+| `legacy/` | Original Windows code that is not ported yet (reference only, not built) |
 
----
+### API
 
-## Getting Started
+All routes are under `/api` and return JSON. Errors look like `{ "error": "message" }`.
 
-### Download (Recommended)
-Grab the latest Windows installer (`MyDevice_3.0.1_x64-setup.exe` or `.msi`) with SHA-256 checksums from [GitHub Releases](https://github.com/mosyahi/mydevice/releases/latest).
+| Method | Route | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Liveness probe (no login needed) |
+| `POST` | `/auth/login`, `/auth/logout` | Start and end a session |
+| `GET` | `/auth/me` | Current user and server version |
+| `GET` | `/system/snapshot` | Live system metrics |
+| `GET` | `/system/history?hours=24` | Recorded one-minute samples |
+| `GET` | `/processes` | Process list |
+| `POST` | `/processes/{pid}/kill` | Stop one process (optionally with its children) |
+| `POST` | `/processes/kill-by-name` | Stop every process of one application |
+| `GET` | `/network/listening` | Listening TCP and UDP sockets |
 
-### Build from Source
+## Known limits (phase 1)
 
-**Prerequisites:**
-- Windows 10 (1903+) or Windows 11 (x64) with Microsoft Edge WebView2 Runtime
-- Rust 1.80+ (`x86_64-pc-windows-msvc`) + Visual Studio 2022 C++ Build Tools
-- Node.js 20+ and `npm`
+- One account; the password can only be changed from the command line.
+- Sessions live in memory, so a server restart signs everyone out.
+- The Public / Local port badge looks at the bind address only. Firewall rules are checked in phase 3.
+- Alerts appear only while the page is open; there are no e-mail or chat notifications yet.
 
-```powershell
-# Clone & install frontend deps
-git clone https://github.com/mosyahi/mydevice.git
-cd mydevice
-npm install
+## Credits & license
 
-# Run in dev mode
-npm run tauri dev
-
-# Verify build & unit tests
-npm run build
-cd src-tauri; cargo check --all-targets; cargo test --lib; cd ..
-
-# Build Windows installers (.exe + .msi)
-npm run tauri build
-```
-
-Release artifacts are written to `src-tauri/target/release/`:
-- **Portable Executable:** `src-tauri/target/release/mydevice.exe`
-- **NSIS Installer:** `src-tauri/target/release/bundle/nsis/MyDevice_3.0.1_x64-setup.exe`
-- **MSI Installer:** `src-tauri/target/release/bundle/msi/MyDevice_3.0.1_x64_en-US.msi`
-
----
-
-## Roadmap
-
-- [x] **GitHub Actions CI/CD & Auto-Release** — automated Windows build, unit tests, and SHA-256 release publishing
-- [x] **Full EN / ID Localization** — complete English & Indonesian UI, Tray, Mini HUD, backend messages, and HTML reports
-- [ ] **Winget & Scoop Manifests** — one-command installation (`winget install mosyahi.mydevice`)
-- [ ] **More Native Win32 Migration** — replace remaining PowerShell CIM queries with direct Win32 bindings
-
----
-
-## Contributing
-
-Bug reports, feature ideas, and pull requests are welcome. Please read [AGENTS.md](AGENTS.md) before opening a PR:
-
-1. Fork the repo and create a branch from `main` (`feat/...`, `fix/...`, `docs/...`).
-2. Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`).
-3. Make sure `npm run build`, `cargo check --all-targets`, and `cargo test --lib` pass cleanly.
-4. Open a Pull Request describing what changed and how it was tested.
-
----
-
-## License
-
-MIT License — see [LICENSE](LICENSE) for details.
-
-Copyright &copy; 2026 **Mosyahi**.
+Based on [MyDevice](https://github.com/mosyahi/mydevice) by Mosyahi. Released under the
+[MIT License](LICENSE).

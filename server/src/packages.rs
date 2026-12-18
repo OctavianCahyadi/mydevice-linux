@@ -300,6 +300,33 @@ impl DpkgDb {
         })
     }
 
+    /// The name dpkg uses for an installed package. dpkg lists a multi-arch library as
+    /// `libfoo:amd64`, while apt names it `libfoo` in its upgrade list, so a name without an
+    /// architecture also matches that entry: the one for this machine's architecture when
+    /// the library is installed for several.
+    fn installed_name(&self, name: &str) -> Option<&str> {
+        if let Some(exact) = self.packages.iter().find(|p| p.name == name) {
+            return Some(&exact.name);
+        }
+        if name.contains(':') {
+            return None;
+        }
+        let mut variants = self
+            .packages
+            .iter()
+            .filter(|p| p.name.split_once(':').is_some_and(|(base, _)| base == name));
+        let first = variants.next()?;
+        let Some(second) = variants.next() else {
+            return Some(&first.name);
+        };
+        let native = format!("{name}:{}", native_architecture());
+        [first, second]
+            .into_iter()
+            .chain(variants)
+            .find(|p| p.name == native)
+            .map(|p| p.name.as_str())
+    }
+
     /// Exact name first, then the same package under another architecture suffix.
     fn find(&self, name: &str) -> Option<&DpkgPackage> {
         self.packages.iter().find(|p| p.name == name).or_else(|| {
@@ -313,6 +340,18 @@ impl DpkgDb {
             Some(package) => package.is_protected(&self.kernel_release),
             None => PROTECTED_PACKAGES.contains(&base_name(name)),
         }
+    }
+}
+
+/// Debian's name for the architecture this binary was built for.
+fn native_architecture() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "i386",
+        "arm" => "armhf",
+        "powerpc64" => "ppc64el",
+        other => other,
     }
 }
 
@@ -661,13 +700,13 @@ fn validate_request(request: &PackageRequest, db: &DpkgDb) -> Result<Vec<String>
                 "Invalid package name in the request.".to_string(),
             ));
         }
-        // Only names dpkg itself reported are accepted: apt-get can then never read a
-        // trailing "+" or "-" as an install/remove modifier or treat the name as a pattern.
-        if !db.packages.iter().any(|p| &p.name == name) {
+        // Only names dpkg itself reported reach the command line: apt-get can then never read
+        // a trailing "+" or "-" as an install/remove modifier or treat the name as a pattern.
+        let Some(installed) = db.installed_name(name) else {
             return Err(PackageError::NotInstalled(name.clone()));
-        }
-        if seen.insert(name.clone()) {
-            packages.push(name.clone());
+        };
+        if seen.insert(installed.to_string()) {
+            packages.push(installed.to_string());
         }
     }
 
@@ -1036,6 +1075,45 @@ Remv libc6 [2.39-0ubuntu8.6]\n",
     }
 
     #[test]
+    fn a_name_without_architecture_picks_this_machines_variant() {
+        let native = native_architecture();
+        let foreign = if native == "i386" { "amd64" } else { "i386" };
+        let mut db = sample_db();
+        let template = db
+            .packages
+            .iter()
+            .find(|p| p.name == "tmux")
+            .unwrap()
+            .clone();
+        for arch in [foreign, native] {
+            let mut package = template.clone();
+            package.name = format!("libdemo:{arch}");
+            db.packages.push(package);
+        }
+        assert_eq!(
+            db.installed_name("libdemo"),
+            Some(format!("libdemo:{native}").as_str())
+        );
+        assert_eq!(
+            db.installed_name(&format!("libdemo:{foreign}")),
+            Some(format!("libdemo:{foreign}").as_str())
+        );
+        // Only foreign variants installed: no guess is made.
+        db.packages
+            .retain(|p| p.name != format!("libdemo:{native}"));
+        let mut second = template.clone();
+        let other = if native == "s390x" {
+            "riscv64"
+        } else {
+            "s390x"
+        };
+        second.name = format!("libdemo:{other}");
+        db.packages.push(second);
+        assert_eq!(db.installed_name("libdemo"), None);
+        assert_eq!(db.installed_name("tmux"), Some("tmux"));
+    }
+
+    #[test]
     fn requests_are_validated_against_installed_packages() {
         let db = sample_db();
         assert_eq!(
@@ -1045,6 +1123,18 @@ Remv libc6 [2.39-0ubuntu8.6]\n",
         assert_eq!(
             validate_request(&request(ActionKind::Remove, &["not-installed"]), &db),
             Err(PackageError::NotInstalled("not-installed".into()))
+        );
+        // apt names a multi-arch library without its architecture; dpkg's own name is used.
+        assert_eq!(
+            validate_request(
+                &request(ActionKind::Upgrade, &["libc6", "libc6:amd64"]),
+                &db
+            ),
+            Ok(vec!["libc6:amd64".to_string()])
+        );
+        assert_eq!(
+            validate_request(&request(ActionKind::Upgrade, &["libc6:i386"]), &db),
+            Err(PackageError::NotInstalled("libc6:i386".into()))
         );
         // A removal modifier glued to a real name is not an installed package name.
         assert_eq!(

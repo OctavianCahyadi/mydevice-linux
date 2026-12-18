@@ -154,10 +154,15 @@ export const FirewallTab: React.FC<FirewallTabProps> = ({
     if (view.webUiPort !== null) {
       const key = portKey(view.webUiPort, "tcp");
       if (!choices.has(key)) {
+        // Behind a reverse proxy the port belongs to the proxy, not to this server.
+        const owner = view.listeners.find(
+          (listener) =>
+            listener.localPort === view.webUiPort && listener.protocol.toLowerCase() === "tcp"
+        );
         choices.set(key, {
           port: view.webUiPort,
           protocol: "tcp",
-          process: "mydevice-server",
+          process: owner?.processName || "mydevice-server",
           locked: "webui",
         });
       }

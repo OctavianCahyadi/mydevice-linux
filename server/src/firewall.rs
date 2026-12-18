@@ -198,7 +198,8 @@ pub enum FirewallError {
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
     pub ssh_ports: Vec<u16>,
-    /// Set when the browser talks to the server port directly (no reverse proxy or tunnel).
+    /// The port the browser reaches the web UI on: the server port for a direct connection,
+    /// the port of a reverse proxy on this machine otherwise. `None` through an SSH tunnel.
     pub web_ui_port: Option<u16>,
     /// The browser's address and the peers of open SSH sessions.
     pub own_addresses: Vec<IpAddr>,

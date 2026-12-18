@@ -456,6 +456,43 @@ pub fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     peer.ip()
 }
 
+/// The port the browser connected to when a reverse proxy on this machine forwarded the request.
+///
+/// `None` for a direct connection and for an SSH tunnel, which sends no `X-Forwarded-For`. The
+/// proxy's own statement (`X-Forwarded-Port`) wins over the port in the host name; without
+/// either, the scheme decides.
+pub fn proxy_port(peer: SocketAddr, headers: &HeaderMap) -> Option<u16> {
+    if !peer.ip().is_loopback() || !headers.contains_key("x-forwarded-for") {
+        return None;
+    }
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let stated = text("x-forwarded-port")
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|last| last.trim().parse::<u16>().ok());
+    let named = || {
+        text("x-forwarded-host")
+            .and_then(port_of_host)
+            .or_else(|| text("host").and_then(port_of_host))
+    };
+    let by_scheme = if is_https_request(headers) { 443 } else { 80 };
+    Some(
+        stated
+            .or_else(named)
+            .filter(|port| *port != 0)
+            .unwrap_or(by_scheme),
+    )
+}
+
+/// The port of `name:port` or `[v6]:port`, if one is given.
+fn port_of_host(host: &str) -> Option<u16> {
+    let (name, port) = host.trim().rsplit_once(':')?;
+    // A bare IPv6 address has colons too, but no port after its closing bracket.
+    if name.contains(':') && !name.ends_with(']') {
+        return None;
+    }
+    port.parse().ok()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Middleware
 // ---------------------------------------------------------------------------------------------
@@ -728,5 +765,100 @@ mod tests {
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         assert!(is_https_request(&headers));
         assert!(!is_https_request(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn the_proxy_port_is_only_taken_from_a_local_proxy() {
+        let local: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let local_v6: SocketAddr = "[::1]:40000".parse().unwrap();
+        let remote: SocketAddr = "192.0.2.44:40000".parse().unwrap();
+        let with = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, HeaderValue::from_static(value));
+            }
+            headers
+        };
+        let forwarded = ("x-forwarded-for", "203.0.113.5");
+
+        // An SSH tunnel and a direct connection name no proxy.
+        assert_eq!(
+            proxy_port(local, &with(&[("host", "localhost:8787")])),
+            None
+        );
+        assert_eq!(
+            proxy_port(remote, &with(&[forwarded, ("x-forwarded-port", "443")])),
+            None
+        );
+
+        // Without a port anywhere, the scheme decides.
+        assert_eq!(
+            proxy_port(local, &with(&[forwarded, ("host", "monitor.example.com")])),
+            Some(80)
+        );
+        let https = ("x-forwarded-proto", "https");
+        assert_eq!(
+            proxy_port(
+                local,
+                &with(&[forwarded, https, ("host", "monitor.example.com")])
+            ),
+            Some(443)
+        );
+        assert_eq!(
+            proxy_port(
+                local_v6,
+                &with(&[forwarded, https, ("host", "[2001:db8::1]")])
+            ),
+            Some(443)
+        );
+
+        // A port in the host name, and the proxy's own statement before that.
+        assert_eq!(
+            proxy_port(
+                local,
+                &with(&[forwarded, https, ("host", "monitor.example.com:8443")])
+            ),
+            Some(8443)
+        );
+        assert_eq!(
+            proxy_port(
+                local,
+                &with(&[
+                    forwarded,
+                    https,
+                    ("x-forwarded-host", "[2001:db8::1]:9443"),
+                    ("host", "127.0.0.1:8787")
+                ])
+            ),
+            Some(9443)
+        );
+        assert_eq!(
+            proxy_port(
+                local,
+                &with(&[
+                    forwarded,
+                    https,
+                    ("x-forwarded-port", "8443, 2053"),
+                    ("host", "monitor.example.com:8443")
+                ])
+            ),
+            Some(2053)
+        );
+        // Nonsense falls back instead of naming port 0.
+        assert_eq!(
+            proxy_port(local, &with(&[forwarded, https, ("x-forwarded-port", "0")])),
+            Some(443)
+        );
+        assert_eq!(
+            proxy_port(
+                local,
+                &with(&[
+                    forwarded,
+                    ("x-forwarded-port", "http"),
+                    ("host", "example.com:99999")
+                ])
+            ),
+            Some(80)
+        );
     }
 }

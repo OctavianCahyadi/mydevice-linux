@@ -943,7 +943,8 @@ struct FirewallView {
     status: FirewallStatus,
     /// Ports the SSH server listens on; rules for them cannot be turned into a lockout.
     ssh_ports: Vec<u16>,
-    /// Set when this browser reaches the server port directly; it is protected like SSH.
+    /// The port this browser reaches the web UI on (the server port, or the port of a reverse
+    /// proxy on this machine); it is protected like SSH. `null` through an SSH tunnel.
     web_ui_port: Option<u16>,
     /// Ports that listen on a non-local address, with what the firewall does with each.
     listeners: Vec<ListeningPort>,
@@ -976,11 +977,30 @@ async fn firewall_guard(
     }
     firewall::Guard {
         ssh_ports,
-        // Through a reverse proxy or an SSH tunnel the peer is this machine itself, and the
-        // server port does not have to be open to the outside.
-        web_ui_port: (!peer.ip().is_loopback()).then(|| state.bind.port()),
+        web_ui_port: web_ui_port(state.bind.port(), peer, headers, listeners),
         own_addresses,
     }
+}
+
+/// The port that has to stay open for this browser to keep reaching the web UI.
+fn web_ui_port(
+    server_port: u16,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    listeners: &[ListeningPort],
+) -> Option<u16> {
+    if !peer.ip().is_loopback() {
+        return Some(server_port);
+    }
+    // Through a reverse proxy on this machine the server port can stay closed to the outside;
+    // the proxy's port is what must stay open. Only a port that really listens here counts:
+    // with an outbound tunnel the browser's port is on somebody else's machine. Through an SSH
+    // tunnel nothing but SSH is needed.
+    auth::proxy_port(peer, headers).filter(|port| {
+        listeners.iter().any(|listener| {
+            listener.is_exposed && listener.protocol == "TCP" && listener.local_port == *port
+        })
+    })
 }
 
 fn lockout_message(lockout: &Lockout, lang: Lang) -> String {
@@ -1257,4 +1277,56 @@ async fn security_overview(
 
 async fn security_ssh(State(state): State<AppState>) -> Json<SshOverview> {
     Json(security::ssh_overview(state.is_root).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn listener(address: &str, port: u16, protocol: &str, exposed: bool) -> ListeningPort {
+        ListeningPort {
+            protocol: protocol.to_string(),
+            local_address: address.to_string(),
+            local_port: port,
+            state: "LISTEN".to_string(),
+            pid: 1,
+            process_name: "nginx".to_string(),
+            is_exposed: exposed,
+            is_protected: false,
+            firewall: None,
+        }
+    }
+
+    #[test]
+    fn the_web_ui_port_follows_the_way_the_browser_came_in() {
+        let direct: SocketAddr = "198.51.100.7:50000".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let listeners = [
+            listener("0.0.0.0", 443, "TCP", true),
+            listener("127.0.0.1", 8443, "TCP", false),
+            listener("0.0.0.0", 2053, "UDP", true),
+        ];
+        let mut proxied = HeaderMap::new();
+        proxied.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        proxied.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+
+        // Straight to the server port: that port, whatever the headers claim.
+        assert_eq!(web_ui_port(8787, direct, &proxied, &listeners), Some(8787));
+        // SSH tunnel: nothing besides SSH has to stay open.
+        assert_eq!(
+            web_ui_port(8787, local, &HeaderMap::new(), &listeners),
+            None
+        );
+        // Reverse proxy on this machine: the port the proxy listens on.
+        assert_eq!(web_ui_port(8787, local, &proxied, &listeners), Some(443));
+
+        // A port that is not open to the outside here is not ours to protect: local only,
+        // UDP only, or on another machine (outbound tunnel).
+        for port in ["8443", "2053", "9443"] {
+            let mut headers = proxied.clone();
+            headers.insert("x-forwarded-port", HeaderValue::from_str(port).unwrap());
+            assert_eq!(web_ui_port(8787, local, &headers, &listeners), None);
+        }
+    }
 }

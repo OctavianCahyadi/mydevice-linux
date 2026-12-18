@@ -1,21 +1,34 @@
 import type {
   ActionMessage,
+  AllowPort,
   AppLanguage,
   CleanResult,
   CleanerCategoryId,
   CleanerScan,
   DeleteFileResult,
+  FirewallRule,
+  FirewallView,
   HistoryPoint,
   InstalledOverview,
   JobView,
   LargeFile,
   ListeningPort,
+  LogQuery,
+  LogsResult,
+  NewFirewallRule,
   PackageAction,
   PackagePlan,
   ProcessEntry,
   ScanView,
+  ScheduledOverview,
+  SecurityOverview,
+  ServiceUnit,
+  ServicesOverview,
   SessionUser,
+  SshOverview,
   SystemSnapshot,
+  UnitAction,
+  UnitDetail,
   UpdatesOverview,
 } from "./types";
 
@@ -151,4 +164,39 @@ export const api = {
       size: file.size,
       modified: file.modified,
     }),
+
+  getServices: () => request<ServicesOverview>("GET", "/services"),
+  getServiceDetail: (unit: string) =>
+    request<UnitDetail>("GET", `/services/detail?unit=${encodeURIComponent(unit)}`),
+  /** Returns the unit as it is after the action. */
+  runServiceAction: (unit: string, action: UnitAction) =>
+    request<ServiceUnit>("POST", "/services/action", { unit, action }),
+  getScheduled: () => request<ScheduledOverview>("GET", "/scheduled"),
+
+  getLogs: (query: LogQuery) => {
+    const params = new URLSearchParams({ since: query.since });
+    if (query.unit) params.set("unit", query.unit);
+    if (query.priority !== undefined) params.set("priority", String(query.priority));
+    if (query.search) params.set("search", query.search);
+    if (query.limit) params.set("limit", String(query.limit));
+    return request<LogsResult>("GET", `/logs?${params.toString()}`);
+  },
+
+  getFirewall: () => request<FirewallView>("GET", "/firewall"),
+  /** `allow` ports get an allow rule before the firewall is switched on. */
+  enableFirewall: (allow: AllowPort[]) =>
+    request<ActionMessage>("POST", "/firewall/enable", { allow }).then((res) => res.message),
+  disableFirewall: () =>
+    request<ActionMessage>("POST", "/firewall/disable").then((res) => res.message),
+  addFirewallRule: (rule: NewFirewallRule) =>
+    request<ActionMessage>("POST", "/firewall/rules", rule).then((res) => res.message),
+  /** The signature proves to the server it is still the rule the page showed. */
+  deleteFirewallRule: (rule: FirewallRule) =>
+    request<ActionMessage>("POST", "/firewall/rules/delete", {
+      index: rule.index,
+      signature: rule.signature,
+    }).then((res) => res.message),
+
+  getSecurityOverview: () => request<SecurityOverview>("GET", "/security/overview"),
+  getSshOverview: () => request<SshOverview>("GET", "/security/ssh"),
 };

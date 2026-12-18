@@ -51,6 +51,32 @@ export function formatTimeAgo(unixSecs: number, lang: AppLanguage = "en"): strin
   return en ? `${days} days ago` : `${days} hari lalu`;
 }
 
+/** "in 5 min" style distance to a future Unix timestamp (seconds). */
+export function formatTimeUntil(unixSecs: number, lang: AppLanguage = "en"): string {
+  const secs = Math.floor(unixSecs - Date.now() / 1000);
+  const en = lang === "en";
+  if (secs <= 0) return en ? "now" : "sekarang";
+  if (secs < 60) return en ? "in under a minute" : "kurang dari semenit lagi";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return en ? `in ${mins} min` : `${mins} menit lagi`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48) return en ? `in ${hours} h` : `${hours} jam lagi`;
+  const days = Math.floor(hours / 24);
+  return en ? `in ${days} days` : `${days} hari lagi`;
+}
+
+/** Local time of a log line (Unix milliseconds): "18 Dec 14:05:09". */
+export function formatLogTime(unixMs: number, lang: AppLanguage = "en"): string {
+  return new Date(unixMs).toLocaleString(lang === "en" ? "en-GB" : "id-ID", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
 export function formatCount(value: number, lang: AppLanguage = "en"): string {
   return value.toLocaleString(lang === "en" ? "en-US" : "id-ID");
 }

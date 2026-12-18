@@ -10,10 +10,9 @@ import {
   List,
   Power,
   Radio,
-  Globe,
-  Lock,
   ShieldAlert,
 } from "lucide-react";
+import { ReachBadge } from "../components/ReachBadge";
 import { api } from "../api";
 import type { AppLanguage, ListeningPort, ProcessEntry, ToastFn } from "../types";
 import { formatBytes } from "../utils/format";
@@ -197,6 +196,10 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   }, [ports, search, exposedOnly]);
 
   const exposedCount = useMemo(() => ports.filter((p) => p.isExposed).length, [ports]);
+  const blockedCount = useMemo(
+    () => ports.filter((p) => p.isExposed && p.firewall === "blocked").length,
+    [ports]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -372,8 +375,12 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
           <p className="text-xs text-slate-400 mt-0.5">
             {viewMode === "ports"
               ? en
-                ? `${ports.length} listening sockets · ${exposedCount} reachable from the network (before firewall rules)`
-                : `${ports.length} soket aktif · ${exposedCount} dapat dijangkau dari jaringan (sebelum aturan firewall)`
+                ? `${ports.length} listening sockets · ${exposedCount} on a public address${
+                    blockedCount > 0 ? ` · ${blockedCount} blocked by the firewall` : ""
+                  }`
+                : `${ports.length} soket aktif · ${exposedCount} di alamat publik${
+                    blockedCount > 0 ? ` · ${blockedCount} diblokir firewall` : ""
+                  }`
               : en
               ? `${groups.length} applications · ${processes.length} processes`
               : `${groups.length} aplikasi · ${processes.length} proses`}
@@ -509,31 +516,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                         </td>
                         <td className="py-2.5 px-3 font-mono text-slate-400">{conn.localAddress}</td>
                         <td className="py-2.5 px-3">
-                          {conn.isExposed ? (
-                            <span
-                              title={
-                                en
-                                  ? "Bound to a public or wildcard address. A firewall may still block it."
-                                  : "Terikat ke alamat publik atau wildcard. Firewall mungkin masih memblokirnya."
-                              }
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-semibold text-amber-300"
-                            >
-                              <Globe className="w-3 h-3" />
-                              {en ? "Public" : "Publik"}
-                            </span>
-                          ) : (
-                            <span
-                              title={
-                                en
-                                  ? "Loopback only: reachable just from this server."
-                                  : "Hanya loopback: hanya dapat diakses dari server ini."
-                              }
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-semibold text-emerald-400"
-                            >
-                              <Lock className="w-3 h-3" />
-                              {en ? "Local" : "Lokal"}
-                            </span>
-                          )}
+                          <ReachBadge port={conn} language={language} />
                         </td>
                         <td className="py-2.5 px-4 text-right">
                           <button

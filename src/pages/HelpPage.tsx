@@ -12,6 +12,8 @@ import {
   Package,
   PieChart,
   Radio,
+  ScrollText,
+  ServerCog,
   ShieldCheck,
 } from "lucide-react";
 import type { AppLanguage } from "../types";
@@ -49,7 +51,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         {
           icon: Radio,
           title: "Listening ports",
-          desc: "All TCP and UDP sockets that accept connections, the process behind each one, and whether the port is bound to a public address or to loopback only.",
+          desc: "All TCP and UDP sockets that accept connections, the process behind each one, and who can reach the port: loopback only, blocked or limited by the firewall, or open to the network.",
         },
         {
           icon: PieChart,
@@ -66,6 +68,21 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
           title: "Packages",
           desc: "Installed APT packages, pending updates with security updates marked, and unused dependencies. Every upgrade or removal is simulated first and shown for review; the output of apt-get is streamed while it runs.",
         },
+        {
+          icon: ServerCog,
+          title: "Services",
+          desc: "systemd services with their state and whether they start at boot. Start, stop, restart, enable or disable a service, and read its last log lines. Timers and cron jobs are listed on the second tab; cron lines that download and run code are flagged.",
+        },
+        {
+          icon: ShieldCheck,
+          title: "Security",
+          desc: "Fifteen checks of common mistakes, each with the reason and the fix. The SSH tab shows the server settings, failed and successful sign-ins of the last 24 hours, and the accounts and keys that can sign in. The Firewall tab manages ufw rules.",
+        },
+        {
+          icon: ScrollText,
+          title: "Logs",
+          desc: "The system journal with filters for time, level, unit and text, and a live mode. Lines are read with journalctl on each request; nothing is copied or stored by MyDevice.",
+        },
       ]
     : [
         {
@@ -81,7 +98,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         {
           icon: Radio,
           title: "Port aktif",
-          desc: "Semua soket TCP dan UDP yang menerima koneksi, proses di baliknya, dan apakah port terikat ke alamat publik atau hanya loopback.",
+          desc: "Semua soket TCP dan UDP yang menerima koneksi, proses di baliknya, dan siapa yang dapat menjangkau port itu: hanya loopback, diblokir atau dibatasi firewall, atau terbuka ke jaringan.",
         },
         {
           icon: PieChart,
@@ -98,6 +115,21 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
           title: "Paket",
           desc: "Paket APT terpasang, pembaruan yang tertunda dengan tanda pembaruan keamanan, dan dependensi yang tidak terpakai. Setiap pembaruan atau penghapusan disimulasikan dulu dan ditampilkan untuk ditinjau; keluaran apt-get dialirkan selama berjalan.",
         },
+        {
+          icon: ServerCog,
+          title: "Layanan",
+          desc: "Layanan systemd beserta statusnya dan apakah berjalan saat boot. Mulai, hentikan, mulai ulang, aktifkan, atau nonaktifkan layanan, dan baca baris log terakhirnya. Timer dan tugas cron ada di tab kedua; baris cron yang mengunduh lalu menjalankan kode diberi tanda.",
+        },
+        {
+          icon: ShieldCheck,
+          title: "Keamanan",
+          desc: "Lima belas pemeriksaan kesalahan umum, masing-masing dengan alasan dan cara memperbaikinya. Tab SSH menampilkan pengaturan server, login gagal dan berhasil dalam 24 jam terakhir, serta akun dan kunci yang dapat login. Tab Firewall mengelola aturan ufw.",
+        },
+        {
+          icon: ScrollText,
+          title: "Log",
+          desc: "Jurnal sistem dengan filter waktu, tingkat, unit, dan teks, serta mode langsung. Baris dibaca dengan journalctl pada setiap permintaan; tidak ada yang disalin atau disimpan oleh MyDevice.",
+        },
       ];
 
   const glossary: [string, string][] = en
@@ -112,11 +144,19 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         ],
         [
           "Public vs Local port",
-          "Public means the socket is bound to all interfaces or to a non-loopback address. Firewall rules (ufw, cloud security groups) are not checked yet, so a public port may still be blocked from outside.",
+          "Local means loopback only. For every other port the ufw rules are checked: Blocked, Restricted (only some addresses) or Public. Two things are not visible from inside the server: ports published by Docker go past ufw, and a firewall at your hosting provider may block more.",
         ],
         [
           "Protected process",
           "The server refuses to stop PID 1, kernel threads, itself, core systemd services, D-Bus and the main SSH daemon, so a wrong click cannot lock you out of the machine.",
+        ],
+        [
+          "Protected service",
+          "Units that keep the machine reachable cannot be stopped, restarted or disabled here: SSH, D-Bus, networking, ufw, the systemd core services, login consoles and MyDevice itself. Starting and enabling them is allowed.",
+        ],
+        [
+          "Firewall lockout guard",
+          "The server refuses a rule or a deletion that would block SSH, this web page or the address you are connected from. When the firewall is switched on and SSH or this page ends up blocked, it is switched off again at once.",
         ],
         [
           "Protected package",
@@ -128,7 +168,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         ],
         [
           "root vs user",
-          "Running the server as root lets it stop any process, see the owner of every port, read every folder, clean system caches and change packages. As a normal user it can only act on that user's own processes and files.",
+          "Running the server as root lets it stop any process, see the owner of every port, read every folder, clean system caches, change packages, manage services and the firewall, and read the sign-in log. As a normal user it can only act on that user's own processes and files, and several security checks stay unanswered.",
         ],
       ]
     : [
@@ -142,11 +182,19 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         ],
         [
           "Port Publik vs Lokal",
-          "Publik berarti soket terikat ke semua antarmuka atau ke alamat non-loopback. Aturan firewall (ufw, security group cloud) belum diperiksa, jadi port publik mungkin masih terblokir dari luar.",
+          "Lokal berarti hanya loopback. Untuk port lain, aturan ufw diperiksa: Diblokir, Terbatas (hanya alamat tertentu), atau Publik. Dua hal tidak terlihat dari dalam server: port yang dipublikasikan Docker melewati ufw, dan firewall di penyedia hosting Anda mungkin memblokir lebih banyak.",
         ],
         [
           "Proses dilindungi",
           "Server menolak menghentikan PID 1, thread kernel, dirinya sendiri, layanan inti systemd, D-Bus, dan daemon SSH utama, sehingga salah klik tidak membuat Anda terkunci dari mesin.",
+        ],
+        [
+          "Layanan dilindungi",
+          "Unit yang menjaga mesin tetap dapat diakses tidak dapat dihentikan, dimulai ulang, atau dinonaktifkan di sini: SSH, D-Bus, jaringan, ufw, layanan inti systemd, konsol login, dan MyDevice sendiri. Memulai dan mengaktifkannya tetap diizinkan.",
+        ],
+        [
+          "Pengaman firewall",
+          "Server menolak aturan atau penghapusan yang akan memblokir SSH, halaman web ini, atau alamat tempat Anda terhubung. Jika firewall diaktifkan lalu SSH atau halaman ini ternyata terblokir, firewall langsung dimatikan kembali.",
         ],
         [
           "Paket dilindungi",
@@ -158,7 +206,7 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
         ],
         [
           "root vs user",
-          "Menjalankan server sebagai root memungkinkannya menghentikan proses apa pun, melihat pemilik setiap port, membaca semua folder, membersihkan cache sistem, dan mengubah paket. Sebagai user biasa, ia hanya dapat bertindak atas proses dan berkas milik user itu sendiri.",
+          "Menjalankan server sebagai root memungkinkannya menghentikan proses apa pun, melihat pemilik setiap port, membaca semua folder, membersihkan cache sistem, mengubah paket, mengelola layanan dan firewall, serta membaca log login. Sebagai user biasa, ia hanya dapat bertindak atas proses dan berkas milik user itu sendiri, dan beberapa pemeriksaan keamanan tidak terjawab.",
         ],
       ];
 
@@ -166,13 +214,13 @@ export const HelpPage: React.FC<HelpPageProps> = ({ language, serverVersion }) =
     ? [
         { phase: "1", text: "Web server, login, live dashboard, processes, ports, history", done: true },
         { phase: "2", text: "Storage tools, Linux cleaner, apt packages", done: true },
-        { phase: "3", text: "Security page: SSH, ufw, journal, systemd units, cron", done: false },
+        { phase: "3", text: "Services, logs and security: systemd, journal, SSH, ufw, cron", done: true },
         { phase: "4", text: "Deployment: systemd unit, reverse-proxy config, install script", done: false },
       ]
     : [
         { phase: "1", text: "Server web, login, dashboard langsung, proses, port, riwayat", done: true },
         { phase: "2", text: "Alat penyimpanan, pembersih Linux, paket apt", done: true },
-        { phase: "3", text: "Halaman keamanan: SSH, ufw, journal, unit systemd, cron", done: false },
+        { phase: "3", text: "Layanan, log, dan keamanan: systemd, journal, SSH, ufw, cron", done: true },
         { phase: "4", text: "Deployment: unit systemd, konfigurasi reverse proxy, skrip instalasi", done: false },
       ];
 

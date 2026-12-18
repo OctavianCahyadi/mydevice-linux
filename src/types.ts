@@ -117,7 +117,15 @@ export interface ListeningPort {
   isExposed: boolean;
   /** True when the server refuses to terminate the owning process. */
   isProtected: boolean;
+  /** What the firewall does with the port; null for local-only ports and unknown states. */
+  firewall: FirewallState | null;
 }
+
+/**
+ * `limited`: open with a connection rate limit. `restricted`: open for some source addresses.
+ * `inactive`: the firewall is off. `bypass`: published by Docker, which ufw does not filter.
+ */
+export type FirewallState = "open" | "limited" | "restricted" | "blocked" | "inactive" | "bypass";
 
 export interface SessionUser {
   username: string;
@@ -320,7 +328,281 @@ export interface DeleteFileResult {
 
 // Client-side state.
 
-export type NavTab = "dashboard" | "processes" | "storage" | "packages" | "help";
+// ---- Services, scheduled tasks and logs ----
+
+export interface ServiceUnit {
+  name: string;
+  description: string;
+  /** "loaded", "masked", ... or "stub" for a unit file systemd has not loaded. */
+  loadState: string;
+  /** "active", "inactive", "failed", "activating", ... */
+  activeState: string;
+  /** "running", "exited", "dead", ... */
+  subState: string;
+  /** "enabled", "disabled", "static", ... Empty when the unit has no unit file. */
+  fileState: string;
+  /** True when the server refuses to stop, restart or disable the unit. */
+  isProtected: boolean;
+}
+
+export interface ServicesOverview {
+  /** False when systemd is not the init system. */
+  supported: boolean;
+  canManage: boolean;
+  units: ServiceUnit[];
+  failedCount: number;
+  error: string | null;
+}
+
+export type UnitAction = "start" | "stop" | "restart" | "enable" | "disable";
+
+export interface LogEntry {
+  /** Unix time in milliseconds. */
+  timestamp: number;
+  /** Syslog level, 0 (emergency) to 7 (debug). */
+  priority: number;
+  source: string;
+  unit: string | null;
+  pid: number | null;
+  message: string;
+}
+
+export interface UnitDetail {
+  unit: ServiceUnit;
+  mainPid: number | null;
+  /** Unix seconds. */
+  activeSince: number | null;
+  memoryBytes: number | null;
+  tasks: number | null;
+  restarts: number | null;
+  /** "success", "exit-code", "signal", "timeout", ... */
+  result: string;
+  unitFile: string;
+  triggeredBy: string[];
+  /** Newest first. */
+  logs: LogEntry[];
+}
+
+export interface TimerInfo {
+  name: string;
+  activates: string;
+  /** Unix seconds; null when no run is planned. */
+  nextRun: number | null;
+  lastRun: number | null;
+}
+
+export type CronWarning = "download-exec" | "temp-path" | "encoded" | "reverse-shell";
+
+export interface CronEntry {
+  source: string;
+  /** Line in the file; 0 for a script in /etc/cron.daily and the like. */
+  line: number;
+  schedule: string;
+  user: string;
+  command: string;
+  warnings: CronWarning[];
+}
+
+export interface ScheduledOverview {
+  timersSupported: boolean;
+  timers: TimerInfo[];
+  cron: CronEntry[];
+  /** False when the per-user crontabs could not be read (server not root). */
+  userCrontabsReadable: boolean;
+  error: string | null;
+}
+
+export type LogSince = "15m" | "1h" | "6h" | "24h" | "7d" | "boot";
+
+export interface LogQuery {
+  since: LogSince;
+  unit?: string;
+  /** Highest syslog level to include: 3 shows errors and worse. */
+  priority?: number;
+  search?: string;
+  limit?: number;
+}
+
+export interface LogsResult {
+  /** False on systems without the systemd journal. */
+  supported: boolean;
+  /** Newest first. */
+  entries: LogEntry[];
+  truncated: boolean;
+  /** True when the server account may only read its own messages. */
+  limited: boolean;
+  error: string | null;
+}
+
+// ---- Firewall (ufw) ----
+
+export type RuleAction = "allow" | "deny" | "reject" | "limit";
+
+export interface FirewallRule {
+  /** The number ufw gives the rule; it changes with every add or delete. */
+  index: number;
+  to: string;
+  action: RuleAction;
+  direction: "in" | "out" | "fwd";
+  from: string;
+  comment: string;
+  v6: boolean;
+  /** Sent back on delete so the server notices a changed rule list. */
+  signature: string;
+}
+
+export interface FirewallView {
+  installed: boolean;
+  /** False when the rules cannot be read (server not root). */
+  readable: boolean;
+  canManage: boolean;
+  /** null when not even the on/off state is known. */
+  active: boolean | null;
+  defaultIncoming: string;
+  defaultOutgoing: string;
+  defaultRouted: string;
+  logging: string;
+  rules: FirewallRule[];
+  error: string | null;
+  sshPorts: number[];
+  /** Set when this browser reaches the server port directly (no proxy or tunnel). */
+  webUiPort: number | null;
+  /** Ports that listen on a non-local address. */
+  listeners: ListeningPort[];
+}
+
+export interface NewFirewallRule {
+  action: RuleAction;
+  /** One port or a range "first:last". Optional when `from` is set. */
+  port?: string;
+  protocol?: "tcp" | "udp" | "any";
+  /** Source address or CIDR range. */
+  from?: string;
+  comment?: string;
+}
+
+export interface AllowPort {
+  port: number;
+  protocol: "tcp" | "udp";
+}
+
+// ---- Security review ----
+
+export type CheckLevel = "ok" | "info" | "warn" | "critical" | "unknown";
+
+export interface SecurityCheck {
+  id: string;
+  level: CheckLevel;
+  /** A setting, a state name or a count, depending on the check. */
+  value: string;
+  items: string[];
+}
+
+export interface SecurityOverview {
+  checks: SecurityCheck[];
+  isRoot: boolean;
+  /** Unix seconds. */
+  checkedAt: number;
+}
+
+export interface SshSettings {
+  installed: boolean;
+  /** "sshd" (reported by the daemon), "config" (read from files) or "". */
+  source: string;
+  /** True when a config file could not be read. */
+  partial: boolean;
+  ports: number[];
+  permitRootLogin: string;
+  passwordAuthentication: string;
+  pubkeyAuthentication: string;
+  permitEmptyPasswords: string;
+  kbdInteractiveAuthentication: string;
+  maxAuthTries: number | null;
+  x11Forwarding: string;
+}
+
+export interface SshSession {
+  user: string;
+  terminal: string;
+  since: string;
+  /** Remote address; empty for a local console. */
+  from: string;
+}
+
+export interface LoginSource {
+  address: string;
+  attempts: number;
+  /** Unix seconds. */
+  lastSeen: number;
+  users: string[];
+}
+
+export interface AcceptedLogin {
+  timestamp: number;
+  user: string;
+  address: string;
+  method: string;
+}
+
+export interface LoginStats {
+  available: boolean;
+  /** "journal" or "auth.log". */
+  source: string;
+  windowHours: number;
+  failedAttempts: number;
+  failedSources: number;
+  topSources: LoginSource[];
+  topUsers: { user: string; attempts: number }[];
+  acceptedTotal: number;
+  accepted: AcceptedLogin[];
+  truncated: boolean;
+}
+
+export interface Fail2banStatus {
+  installed: boolean;
+  running: boolean;
+  jailActive: boolean;
+  currentlyBanned: number;
+  totalBanned: number;
+  banned: string[];
+}
+
+export interface AuthorizedKey {
+  kind: string;
+  comment: string;
+  tail: string;
+  restricted: boolean;
+}
+
+export interface SystemAccount {
+  name: string;
+  uid: number;
+  home: string;
+  shell: string;
+  password: "set" | "locked" | "empty" | "unknown";
+  sudo: boolean;
+  keys: AuthorizedKey[];
+}
+
+export interface SshOverview {
+  settings: SshSettings;
+  sessions: SshSession[];
+  logins: LoginStats;
+  fail2ban: Fail2banStatus;
+  accounts: SystemAccount[];
+  passwordsReadable: boolean;
+  isRoot: boolean;
+}
+
+export type NavTab =
+  | "dashboard"
+  | "processes"
+  | "services"
+  | "storage"
+  | "packages"
+  | "security"
+  | "logs"
+  | "help";
 
 export type AccentTheme = "cyan" | "emerald" | "amber" | "violet";
 

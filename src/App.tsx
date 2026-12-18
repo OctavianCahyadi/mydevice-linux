@@ -24,6 +24,13 @@ const StoragePage = lazy(() =>
 const PackagesPage = lazy(() =>
   import("./pages/PackagesPage").then((m) => ({ default: m.PackagesPage }))
 );
+const ServicesPage = lazy(() =>
+  import("./pages/ServicesPage").then((m) => ({ default: m.ServicesPage }))
+);
+const LogsPage = lazy(() => import("./pages/LogsPage").then((m) => ({ default: m.LogsPage })));
+const SecurityPage = lazy(() =>
+  import("./pages/SecurityPage").then((m) => ({ default: m.SecurityPage }))
+);
 const HelpPage = lazy(() => import("./pages/HelpPage").then((m) => ({ default: m.HelpPage })));
 const SettingsModal = lazy(() =>
   import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }))
@@ -55,6 +62,12 @@ export default function App({ user, settings, onUpdateSettings, onLogout }: AppP
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [connected, setConnected] = useState(true);
+  // Unit handed over by "Open in Logs" on the Services page. The request counter remounts the
+  // Logs page so the same unit can be opened twice in a row.
+  const [logsTarget, setLogsTarget] = useState<{ unit: string; request: number }>({
+    unit: "",
+    request: 0,
+  });
 
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
@@ -219,7 +232,17 @@ export default function App({ user, settings, onUpdateSettings, onLogout }: AppP
   }, [settings.pollIntervalMs, pageVisible, checkAlerts]);
 
   const navigate = useCallback((tab: NavTab) => {
+    // Opening Logs from the menu starts without the unit filter of an earlier "Open in Logs".
+    if (tab === "logs") {
+      setLogsTarget((prev) => (prev.unit ? { unit: "", request: prev.request + 1 } : prev));
+    }
     setActiveTab(tab);
+    setMobileNavOpen(false);
+  }, []);
+
+  const openLogsFor = useCallback((unit: string) => {
+    setLogsTarget((prev) => ({ unit, request: prev.request + 1 }));
+    setActiveTab("logs");
     setMobileNavOpen(false);
   }, []);
 
@@ -306,6 +329,14 @@ export default function App({ user, settings, onUpdateSettings, onLogout }: AppP
                   onToast={pushToast}
                 />
               )}
+              {activeTab === "services" && (
+                <ServicesPage
+                  isVisible={pageVisible}
+                  language={settings.language}
+                  onToast={pushToast}
+                  onOpenLogs={openLogsFor}
+                />
+              )}
               {activeTab === "storage" && (
                 <StoragePage
                   language={settings.language}
@@ -319,6 +350,17 @@ export default function App({ user, settings, onUpdateSettings, onLogout }: AppP
                   isVisible={pageVisible}
                   language={settings.language}
                   onToast={pushToast}
+                />
+              )}
+              {activeTab === "security" && (
+                <SecurityPage language={settings.language} onToast={pushToast} onNavigate={navigate} />
+              )}
+              {activeTab === "logs" && (
+                <LogsPage
+                  key={logsTarget.request}
+                  isVisible={pageVisible}
+                  language={settings.language}
+                  initialUnit={logsTarget.unit}
                 />
               )}
               {activeTab === "help" && (

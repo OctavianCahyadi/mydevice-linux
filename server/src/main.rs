@@ -22,6 +22,7 @@ mod storage;
 use auth::{CredentialStore, Credentials, LoginLimiter, SessionStore};
 use clap::{Parser, Subcommand};
 use monitor::MonitorState;
+use std::future::IntoFuture;
 use std::io::{self, BufRead, IsTerminal};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,12 @@ const HISTORY_FILE: &str = "telemetry_24h.json";
 /// Keeps the 24-hour history recording and housekeeping running while no browser is open.
 const BACKGROUND_TICK: Duration = Duration::from_secs(20);
 const MAX_PARALLEL_PASSWORD_CHECKS: usize = 2;
+/// After a stop signal, requests that are being answered get this long to finish. Without a
+/// limit one client that never completes its request would hold the server open until systemd
+/// kills it.
+const REQUEST_GRACE: Duration = Duration::from_secs(5);
+/// Background work (a disk scan, a cleaner run) gets this long on top before the process ends.
+const BACKGROUND_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
 #[command(name = "mydevice-server", version, about)]
@@ -239,11 +246,14 @@ fn serve(bind: SocketAddr, data_dir: &Path) -> Result<(), String> {
         );
     }
 
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("cannot start async runtime: {e}"))?
-        .block_on(run(bind, data_dir.to_path_buf(), state))
+        .map_err(|e| format!("cannot start async runtime: {e}"))?;
+    let result = runtime.block_on(run(bind, data_dir.to_path_buf(), state));
+    // Dropping the runtime would wait for unfinished background work without any limit.
+    runtime.shutdown_timeout(BACKGROUND_GRACE);
+    result
 }
 
 async fn run(bind: SocketAddr, data_dir: PathBuf, state: AppState) -> Result<(), String> {
@@ -260,13 +270,30 @@ async fn run(bind: SocketAddr, data_dir: PathBuf, state: AppState) -> Result<(),
     );
 
     let app = routes::build_router(state);
-    axum::serve(
+    let (stopping_tx, stopping_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .map_err(|e| format!("server error: {e}"))
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = stopping_tx.send(());
+    })
+    .into_future();
+
+    tokio::select! {
+        result = server => result.map_err(|e| format!("server error: {e}")),
+        _ = async {
+            let _ = stopping_rx.await;
+            tokio::time::sleep(REQUEST_GRACE).await;
+        } => {
+            tracing::warn!(
+                "open requests did not finish within {} s; closing them",
+                REQUEST_GRACE.as_secs()
+            );
+            Ok(())
+        }
+    }
 }
 
 async fn background_tasks(state: AppState) {

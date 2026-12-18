@@ -1,10 +1,16 @@
 //! HTTP API (`/api/...`) and router assembly.
 
 use crate::auth::{self, AuthUser};
+use crate::cleaner::{self, CleanResult, CleanerScan};
 use crate::error::ApiError;
 use crate::i18n::Lang;
+use crate::jobs::{JobView, StartError};
 use crate::models::{HistoryPoint, ListeningPort, ProcessEntry, SystemSnapshot};
 use crate::monitor::{self, KillError};
+use crate::packages::{
+    self, ActionKind, InstalledOverview, PackageError, PackagePlan, PackageRequest, UpdatesOverview,
+};
+use crate::storage::{self, ScanView, StorageError};
 use crate::{ports, static_files, AppState};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -35,6 +41,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/processes/kill-by-name", post(kill_by_name))
         .route("/processes/{pid}/kill", post(kill_pid))
         .route("/network/listening", get(listening_ports))
+        .route("/packages/installed", get(packages_installed))
+        .route("/packages/updates", get(packages_updates))
+        .route("/packages/plan", post(packages_plan))
+        .route("/packages/run", post(packages_run))
+        .route("/jobs/latest", get(job_latest))
+        .route("/jobs/{id}", get(job_view))
+        .route("/cleaner/scan", get(cleaner_scan))
+        .route("/cleaner/run", post(cleaner_run))
+        .route("/storage/scan", post(storage_scan_start))
+        .route("/storage/scan/{id}", get(storage_scan_view))
+        .route("/storage/scan/{id}/cancel", post(storage_scan_cancel))
+        .route("/storage/delete-file", post(storage_delete_file))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_session,
@@ -377,4 +395,401 @@ async fn listening_ports(
     })
     .await
     .map(Json)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Packages (APT)
+// ---------------------------------------------------------------------------------------------
+
+fn package_error(error: PackageError, lang: Lang) -> ApiError {
+    match error {
+        PackageError::Unsupported => ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            lang.tr(
+                "APT tidak tersedia di sistem ini.",
+                "APT is not available on this system.",
+            ),
+        ),
+        PackageError::Invalid(message) => ApiError::bad_request(message),
+        PackageError::Protected(names) => ApiError::forbidden(format!(
+            "{} {}",
+            lang.tr(
+                "Paket yang dilindungi tidak dapat dihapus:",
+                "Protected packages cannot be removed:"
+            ),
+            names.join(", ")
+        )),
+        PackageError::NotInstalled(name) => ApiError::not_found(format!(
+            "{} {name}",
+            lang.tr("Paket tidak terpasang:", "Package is not installed:")
+        )),
+        PackageError::Tool(message) => ApiError::internal(message),
+    }
+}
+
+async fn packages_installed(
+    State(state): State<AppState>,
+    lang: Lang,
+) -> Result<Json<InstalledOverview>, ApiError> {
+    packages::list_installed(state.is_root)
+        .await
+        .map(Json)
+        .map_err(|e| package_error(e, lang))
+}
+
+async fn packages_updates(
+    State(state): State<AppState>,
+    lang: Lang,
+) -> Result<Json<UpdatesOverview>, ApiError> {
+    let mut overview = packages::list_updates(state.is_root)
+        .await
+        .map_err(|e| package_error(e, lang))?;
+    // APT leaves no trace on disk when every index was already current, so a refresh run
+    // from here counts too.
+    overview.last_refresh = overview
+        .last_refresh
+        .max(state.jobs.last_success(ActionKind::Refresh.job_kind()));
+    Ok(Json(overview))
+}
+
+/// Simulates a package operation so the administrator can review it. Changes nothing.
+async fn packages_plan(
+    lang: Lang,
+    Json(body): Json<PackageRequest>,
+) -> Result<Json<PackagePlan>, ApiError> {
+    packages::plan(&body)
+        .await
+        .map(|(plan, _)| Json(plan))
+        .map_err(|e| package_error(e, lang))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackageRunRequest {
+    #[serde(flatten)]
+    request: PackageRequest,
+    /// Removals the administrator saw and confirmed in the plan.
+    #[serde(default)]
+    confirmed_removals: Vec<String>,
+}
+
+async fn packages_run(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    lang: Lang,
+    Json(body): Json<PackageRunRequest>,
+) -> Result<Json<JobView>, ApiError> {
+    let action = body.request.action;
+    if !state.is_root {
+        return Err(ApiError::forbidden(lang.tr(
+            "Server tidak berjalan sebagai root, sehingga tidak dapat mengubah paket.",
+            "The server does not run as root, so it cannot change packages.",
+        )));
+    }
+
+    // The plan is computed again right before the run: what was confirmed in the browser may
+    // be minutes old.
+    let (plan, package_names) = packages::plan(&body.request)
+        .await
+        .map_err(|e| package_error(e, lang))?;
+
+    let refuse = |status: StatusCode, message: String| {
+        tracing::warn!(
+            user = %user.username,
+            ?action,
+            packages = ?package_names,
+            reason = %message,
+            "package operation refused"
+        );
+        ApiError::new(status, message)
+    };
+
+    if !plan.blocked.is_empty() {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{} {}",
+                lang.tr(
+                    "Operasi ini akan menghapus paket yang dilindungi:",
+                    "This operation would remove protected packages:"
+                ),
+                plan.blocked.join(", ")
+            ),
+        ));
+    }
+    if let Some(error) = &plan.error {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            format!(
+                "{} {error}",
+                lang.tr("APT tidak dapat melakukannya:", "APT cannot do this:")
+            ),
+        ));
+    }
+    if action != ActionKind::Refresh && plan.is_empty() {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            lang.tr("Tidak ada yang perlu dilakukan.", "There is nothing to do.")
+                .to_string(),
+        ));
+    }
+    if plan
+        .removals
+        .iter()
+        .any(|r| !body.confirmed_removals.contains(&r.name))
+    {
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            lang.tr(
+                "Daftar paket yang akan dihapus berubah. Periksa kembali rencananya.",
+                "The list of packages to remove has changed. Review the plan again.",
+            )
+            .to_string(),
+        ));
+    }
+
+    match state
+        .jobs
+        .start(packages::job_spec(action, &package_names), &user.username)
+    {
+        Ok(job) => {
+            tracing::info!(
+                user = %user.username,
+                ?action,
+                packages = ?package_names,
+                removals = plan.removals.len(),
+                job = %job.id,
+                "package operation started"
+            );
+            Ok(Json(job.view(0)))
+        }
+        Err(StartError::Busy(active)) => Err(refuse(
+            StatusCode::CONFLICT,
+            format!(
+                "{} {}",
+                lang.tr(
+                    "Operasi paket lain masih berjalan:",
+                    "Another package operation is still running:"
+                ),
+                active.title
+            ),
+        )),
+        Err(StartError::Internal(message)) => Err(ApiError::internal(message)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Background jobs
+// ---------------------------------------------------------------------------------------------
+
+async fn job_latest(State(state): State<AppState>) -> Json<Option<JobView>> {
+    Json(state.jobs.latest().map(|job| job.view(0)))
+}
+
+#[derive(Deserialize)]
+struct JobQuery {
+    since: Option<u64>,
+}
+
+async fn job_view(
+    State(state): State<AppState>,
+    lang: Lang,
+    Path(id): Path<String>,
+    Query(query): Query<JobQuery>,
+) -> Result<Json<JobView>, ApiError> {
+    state
+        .jobs
+        .get(&id)
+        .map(|job| Json(job.view(query.since.unwrap_or(0))))
+        .ok_or_else(|| {
+            ApiError::not_found(lang.tr(
+                "Operasi tidak ditemukan (server mungkin baru dimulai ulang).",
+                "Operation not found (the server may have been restarted).",
+            ))
+        })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cleaner
+// ---------------------------------------------------------------------------------------------
+
+async fn cleaner_scan(State(state): State<AppState>) -> Result<Json<CleanerScan>, ApiError> {
+    cleaner::scan(state.is_root)
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanerRunRequest {
+    category_ids: Vec<String>,
+}
+
+async fn cleaner_run(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    lang: Lang,
+    Json(body): Json<CleanerRunRequest>,
+) -> Result<Json<CleanResult>, ApiError> {
+    if !cleaner::are_valid_categories(&body.category_ids) {
+        return Err(ApiError::bad_request(lang.tr(
+            "Kategori pembersihan tidak valid.",
+            "Invalid cleaner category.",
+        )));
+    }
+    let Ok(_running) = state.cleaner_lock.try_lock() else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            lang.tr(
+                "Pembersihan lain masih berjalan.",
+                "Another cleaning run is still in progress.",
+            ),
+        ));
+    };
+
+    let result = cleaner::run(&body.category_ids, state.is_root).await;
+    tracing::info!(
+        user = %user.username,
+        categories = ?body.category_ids,
+        freed_bytes = result.freed_bytes,
+        removed_items = result.removed_items,
+        failed_items = result.failed_items,
+        "cleaner finished"
+    );
+    Ok(Json(result))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Storage analyzer
+// ---------------------------------------------------------------------------------------------
+
+fn storage_error(error: StorageError, lang: Lang) -> ApiError {
+    match error {
+        StorageError::Invalid(message) => ApiError::bad_request(message),
+        StorageError::NotFound => {
+            ApiError::not_found(lang.tr("Path tidak ditemukan.", "The path does not exist."))
+        }
+        StorageError::Protected => ApiError::forbidden(lang.tr(
+            "Lokasi ini dilindungi: berkas sistem tidak dapat dihapus dari sini.",
+            "This location is protected: system files cannot be deleted from here.",
+        )),
+        StorageError::Changed => ApiError::new(
+            StatusCode::CONFLICT,
+            lang.tr(
+                "Berkas berubah sejak pemindaian. Pindai ulang lalu coba lagi.",
+                "The file changed since the scan. Scan again and retry.",
+            ),
+        ),
+        StorageError::InUse(holder) => ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "{} {holder}. {}",
+                lang.tr("Berkas sedang dipakai oleh", "The file is in use by"),
+                lang.tr(
+                    "Menghapusnya tidak membebaskan ruang sampai proses itu berhenti.",
+                    "Deleting it would not free the space until that process stops."
+                )
+            ),
+        ),
+        StorageError::Denied => ApiError::forbidden(lang.tr(
+            "Izin ditolak untuk akun layanan server.",
+            "Permission denied for the server's service account.",
+        )),
+        StorageError::Failed(message) => ApiError::internal(message),
+    }
+}
+
+#[derive(Deserialize)]
+struct ScanRequest {
+    path: String,
+}
+
+async fn storage_scan_start(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    lang: Lang,
+    Json(body): Json<ScanRequest>,
+) -> Result<Json<ScanView>, ApiError> {
+    let scan = state
+        .scans
+        .start(&body.path, &state.delete_guard)
+        .map_err(|e| storage_error(e, lang))?;
+    tracing::info!(user = %user.username, path = %scan.path, "storage scan started");
+    Ok(Json(scan.view()))
+}
+
+fn scan_not_found(lang: Lang) -> ApiError {
+    ApiError::not_found(lang.tr(
+        "Pemindaian tidak ditemukan atau sudah digantikan.",
+        "Scan not found or already replaced by a newer one.",
+    ))
+}
+
+async fn storage_scan_view(
+    State(state): State<AppState>,
+    lang: Lang,
+    Path(id): Path<String>,
+) -> Result<Json<ScanView>, ApiError> {
+    state
+        .scans
+        .get(&id)
+        .map(|scan| Json(scan.view()))
+        .ok_or_else(|| scan_not_found(lang))
+}
+
+async fn storage_scan_cancel(
+    State(state): State<AppState>,
+    lang: Lang,
+    Path(id): Path<String>,
+) -> Result<Json<ScanView>, ApiError> {
+    let scan = state.scans.get(&id).ok_or_else(|| scan_not_found(lang))?;
+    scan.cancel();
+    Ok(Json(scan.view()))
+}
+
+#[derive(Deserialize)]
+struct DeleteFileRequest {
+    path: String,
+    /// Size and modification time from the scan; the file is only removed when both still match.
+    size: u64,
+    modified: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteFileResponse {
+    message: String,
+    freed_bytes: u64,
+}
+
+async fn storage_delete_file(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    lang: Lang,
+    Json(body): Json<DeleteFileRequest>,
+) -> Result<Json<DeleteFileResponse>, ApiError> {
+    let guard = state.delete_guard.clone();
+    let path = body.path.clone();
+    let result =
+        blocking(move || storage::delete_file(&body.path, body.size, body.modified, &guard))
+            .await?;
+    match result {
+        Ok(deleted) => {
+            tracing::info!(
+                user = %user.username,
+                path = ?path,
+                freed_bytes = deleted.bytes,
+                "file deleted"
+            );
+            Ok(Json(DeleteFileResponse {
+                message: lang.tr("Berkas dihapus.", "File deleted.").to_string(),
+                freed_bytes: deleted.bytes,
+            }))
+        }
+        Err(error) => {
+            tracing::warn!(user = %user.username, path = ?path, ?error, "file delete refused or failed");
+            Err(storage_error(error, lang))
+        }
+    }
 }

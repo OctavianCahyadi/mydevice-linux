@@ -1,15 +1,19 @@
 //! MyDevice for Linux — web-based server monitor with login.
 
 mod auth;
+mod cleaner;
 mod config;
 mod error;
 mod history;
 mod i18n;
+mod jobs;
 mod models;
 mod monitor;
+mod packages;
 mod ports;
 mod routes;
 mod static_files;
+mod storage;
 
 use auth::{CredentialStore, Credentials, LoginLimiter, SessionStore};
 use clap::{Parser, Subcommand};
@@ -70,6 +74,16 @@ pub struct AppState {
     pub sessions: Arc<SessionStore>,
     pub limiter: Arc<LoginLimiter>,
     pub verify_permits: Arc<Semaphore>,
+    /// Background package operations (one at a time).
+    pub jobs: Arc<jobs::JobStore>,
+    /// The current disk usage scan.
+    pub scans: Arc<storage::ScanStore>,
+    /// Locations the file removal never touches (system directories, the server's own files).
+    pub delete_guard: Arc<storage::DeleteGuard>,
+    /// Held while the cleaner removes files, so two runs cannot overlap.
+    pub cleaner_lock: Arc<tokio::sync::Mutex<()>>,
+    /// True when the server runs as root and may change packages and system files.
+    pub is_root: bool,
 }
 
 fn main() -> ExitCode {
@@ -195,6 +209,11 @@ fn serve(bind: SocketAddr, data_dir: &Path) -> Result<(), String> {
         sessions: Arc::new(SessionStore::default()),
         limiter: Arc::new(LoginLimiter::default()),
         verify_permits: Arc::new(Semaphore::new(MAX_PARALLEL_PASSWORD_CHECKS)),
+        jobs: Arc::new(jobs::JobStore::default()),
+        scans: Arc::new(storage::ScanStore::default()),
+        delete_guard: Arc::new(storage::DeleteGuard::new(data_dir)),
+        cleaner_lock: Arc::new(tokio::sync::Mutex::new(())),
+        is_root: config::effective_uid() == Some(0),
     };
 
     if !static_files::is_frontend_available() {

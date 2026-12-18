@@ -8,9 +8,10 @@ dist/
 dist-ssr/
 *.local
 
-# Rust / Tauri build artifacts & generated files
-src-tauri/target/
-src-tauri/gen/
+# Rust build artifacts & generated files
+server/target/
+legacy/src-tauri/target/
+legacy/src-tauri/gen/
 **/*.rs.bk
 *.pdb
 
@@ -23,6 +24,9 @@ src-tauri/gen/
 *.rpm
 
 # Environment variables & secrets
+# (auth.json holds the login's password hash; dev-data/ is the local data dir used in the README)
+auth.json
+dev-data/
 .env
 .env.*
 !.env.example

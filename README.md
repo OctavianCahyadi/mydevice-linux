@@ -24,7 +24,7 @@ Windows-only backend is being rewritten for Linux step by step.
 | Phase | Scope | State |
 | :---: | :--- | :--- |
 | 1 | Web server, login, live dashboard, processes, listening ports, 24 h history | **Done** |
-| 2 | Storage tools, Linux cleaner, apt packages | Planned |
+| 2 | Disk usage analyzer, Linux cleaner, APT packages and updates | **Done** |
 | 3 | Security page: SSH, ufw, journal, systemd units, cron | Planned |
 | 4 | Deployment: systemd unit, reverse-proxy config, install script, release builds | Planned |
 
@@ -41,6 +41,16 @@ Screenshots show demo data.
     <td align="center" width="50%">
       <img src="docs/screenshots/ports.png" alt="Listening ports" /><br />
       <sub><strong>Listening ports</strong> — which process owns a port and whether it is public</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/storage.png" alt="Disk usage analyzer" /><br />
+      <sub><strong>Disk usage</strong> — what fills a folder, with the largest files and a guarded delete</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/packages.png" alt="Packages and updates" /><br />
+      <sub><strong>Packages</strong> — pending APT updates, security updates marked, live command output</sub>
     </td>
   </tr>
   <tr>
@@ -67,9 +77,20 @@ Screenshots show demo data.
   first and `SIGKILL` after 2 seconds.
 - **Listening ports** — TCP and UDP sockets read from `/proc`, the owning process, and a
   Public / Local badge (wildcard or public bind address vs. loopback).
+- **Disk usage analyzer** — scans a folder like `du -x`: size on disk, largest folders first,
+  the 50 largest files below it, click to go deeper. A large file can be deleted from the
+  list, unless it is system or service data or a running process still has it open.
+- **Cleaner** — shows how much the APT cache, old journal entries, stale files in `/tmp`, old
+  rotated logs, crash dumps and package-manager caches (pip, npm, yarn, pnpm, Go, Composer)
+  take, and deletes only the categories you tick.
+- **Packages** — installed APT packages with size, pending updates with security updates
+  marked, unused dependencies, and a "restart required" notice. Upgrade one package or all,
+  remove a package, run `autoremove`. Every operation is simulated first and shown for
+  review; the output of `apt-get` is streamed while it runs.
 - **Safety rails** — PID 1, kernel threads, the server itself, core systemd services, D-Bus
   and the main SSH daemon cannot be stopped from the UI. A PID-reuse check prevents killing
-  the wrong process from a stale list.
+  the wrong process from a stale list. Packages the machine needs to boot or stay reachable
+  cannot be removed. See [System changes](#system-changes).
 - **On-screen alerts** — sustained high CPU or RAM and almost-full partitions.
 - **English / Indonesian UI**, dark and light theme, command palette (`Ctrl+K`), responsive
   layout for phones.
@@ -85,11 +106,33 @@ Screenshots show demo data.
 | CSRF | Every non-GET API request must carry a custom header that other sites cannot send. |
 | Headers | Strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`; API responses are never cached. |
 | Network | Listens on `127.0.0.1:8787` by default. Nothing is reachable from outside until you add a reverse proxy or change the bind address. |
-| Audit | Logins, failed logins and every stop request are logged with the signed-in user. |
+| Audit | Logins, failed logins, every stop request, package operation, cleaner run and file delete are logged with the signed-in user. |
 
 > [!WARNING]
 > Do not expose the server over plain HTTP. The login password and the session cookie would
 > travel unencrypted. Use an SSH tunnel or an HTTPS reverse proxy (see below).
+
+### System changes
+
+Everything that changes the machine is built to be hard to get wrong:
+
+| Area | Rule |
+| :--- | :--- |
+| Commands | `apt-get` and `journalctl` are started with an argument list and a fixed, minimal environment. No shell is involved, so input can never become a command. |
+| Package names | Must match the name of an installed package exactly. Patterns, options and version or release suffixes are refused. |
+| Review first | An upgrade or removal is simulated with `apt-get -s` and shown before it starts. The server simulates again when you confirm and refuses if more packages would be removed than you saw. |
+| Protected packages | Essential and required packages, `apt`, `dpkg`, `libc6`, `systemd`, `udev`, `dbus`, `sudo`, `openssh-server`, the network setup, the boot loader and the running kernel cannot be removed — not directly and not as a side effect of another removal. |
+| Remove, not purge | Removing a package keeps its configuration files, so installing it again restores the setup. Upgrades keep configuration files you changed. |
+| One job at a time | Package operations run one after another. A running job is not tied to the server process: if the server stops or crashes, dpkg still finishes its work. |
+| Cleaner | Works only inside a fixed list of folders, never follows symbolic links, never crosses into another file system, skips sockets and devices, and only takes files older than 7 days from `/tmp` and `/var/log`. |
+| File delete | Regular files only. Refused in system and service locations (`/etc`, `/usr`, `/boot`, `/var/lib`, …), for the server's own files, for swap files, when the file changed since the scan, and when a running process has it open. |
+
+Deleting is permanent: a server has no recycle bin. That is why every delete asks for
+confirmation and shows the size first.
+
+> [!NOTE]
+> The disk usage analyzer shows file and folder names from the whole machine to whoever is
+> signed in. When the server runs as root, that includes the home directories of all users.
 
 ## Getting started
 
@@ -127,9 +170,11 @@ sudo ./target/release/mydevice-server set-password
 sudo ./target/release/mydevice-server
 ```
 
-Running as root lets the server stop any process and see the owner of every port. It also
-works as a normal user, with these limits: it can only stop that user's own processes, and
-the owner of some ports is hidden.
+Running as root lets the server stop any process, see the owner of every port, read every
+folder, clean system caches and change packages. It also works as a normal user, with these
+limits: it can only stop that user's own processes, the owner of some ports is hidden,
+folders of other accounts cannot be scanned, packages are listed but cannot be changed, and
+the cleaner only reaches that user's own package-manager caches.
 
 ### Open the UI
 
@@ -215,6 +260,8 @@ flowchart LR
     Server --> Mon["monitor.rs<br/>sysinfo · /proc · signals"]
     Server --> Ports["ports.rs<br/>/proc/net · socket owners"]
     Server --> Hist["history.rs<br/>24 h ring buffer on disk"]
+    Server --> Pkg["packages.rs · jobs.rs<br/>dpkg database · apt-get jobs"]
+    Server --> Store["storage.rs · cleaner.rs<br/>disk usage scan · guarded delete"]
     Server --> Static["static_files.rs<br/>embedded web UI"]
 ```
 
@@ -239,11 +286,32 @@ All routes are under `/api` and return JSON. Errors look like `{ "error": "messa
 | `POST` | `/processes/{pid}/kill` | Stop one process (optionally with its children) |
 | `POST` | `/processes/kill-by-name` | Stop every process of one application |
 | `GET` | `/network/listening` | Listening TCP and UDP sockets |
+| `GET` | `/packages/installed` | Installed packages with size and protection flag |
+| `GET` | `/packages/updates` | Pending upgrades, unused packages, restart-required state |
+| `POST` | `/packages/plan` | Simulate `refresh`, `upgradeAll`, `upgrade`, `remove` or `autoremove`; changes nothing |
+| `POST` | `/packages/run` | Start the operation as a background job |
+| `GET` | `/jobs/latest`, `/jobs/{id}?since=N` | Status and output of a background job |
+| `GET` | `/cleaner/scan` | Size of each cleaner category |
+| `POST` | `/cleaner/run` | Clean the chosen categories |
+| `POST` | `/storage/scan` | Start a disk usage scan of one folder |
+| `GET` | `/storage/scan/{id}` | Progress and result of a scan |
+| `POST` | `/storage/scan/{id}/cancel` | Stop a running scan |
+| `POST` | `/storage/delete-file` | Delete one file from the scan result |
 
-## Known limits (phase 1)
+## Known limits
 
 - One account; the password can only be changed from the command line.
 - Sessions live in memory, so a server restart signs everyone out.
+- Package management needs APT (Debian, Ubuntu). Packages can be upgraded and removed, not
+  installed, and snap or Flatpak packages are not listed.
+- A package question that needs an answer (a changed configuration file, a debconf dialog)
+  is answered with the safe default: the installed configuration file is kept.
+- Job output and the "last operation" panel live in memory. If the server process stops
+  while a job runs, the job still finishes, but its output is no longer shown.
+- The server does not restart the machine. When a restart is required, the Packages page says
+  so and you run `sudo reboot` yourself.
+- A disk usage scan reads every file name below the folder once. On a large disk this takes
+  a while and causes disk activity.
 - The Public / Local port badge looks at the bind address only. Firewall rules are checked in phase 3.
 - Alerts appear only while the page is open; there are no e-mail or chat notifications yet.
 

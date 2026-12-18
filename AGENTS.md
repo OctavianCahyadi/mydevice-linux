@@ -28,9 +28,12 @@ Use clear, atomic Conventional Commits:
 - The web UI is reachable over the network, so every API route except `/api/health` and `/api/auth/login` MUST require an authenticated session, and every state-changing route MUST go through the CSRF header check.
 - Do not weaken the defaults (localhost bind, session lifetime, cookie flags, login rate limit, security headers) without a security review in the Pull Request.
 - All system-modifying features (process killer, cleaner, package, service and firewall actions) MUST:
-  - Prefer safe/reversible operations where possible (`SIGTERM` before `SIGKILL`, trash before delete).
+  - Prefer safe/reversible operations where possible (`SIGTERM` before `SIGKILL`, `apt-get remove` instead of `purge`).
+  - Where no reversible form exists (a server has no trash, so a file delete or a cleaner run is permanent), show the target and its size first, require an explicit confirmation in the UI, and check again on the server right before acting (package plan, file size and modification time).
   - Validate inputs strictly. Never build a shell command string from user input: pass arguments as a list to `std::process::Command` and never go through `sh -c`.
   - Keep the protected-process rules (PID 1, kernel threads, the server itself, core systemd services, the main SSH daemon) intact.
+  - Keep the protected-package rules (essential and required packages, package manager, init, SSH server, boot loader, running kernel) and the delete-protected locations (system and service directories, the server's own files) intact.
+  - Never follow symbolic links when deleting, and never leave the file system or the fixed directory list a cleaner category starts from.
   - Handle non-root permissions gracefully without crashing.
   - Write an audit line with `tracing` that names the signed-in user and the target.
 - Never log passwords, session tokens, or cookie values.

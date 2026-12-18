@@ -3,6 +3,21 @@
 All notable changes to **MyDevice for Linux** are documented here. Entries from 3.0.1 down
 belong to the original Windows desktop app this project is based on.
 
+## [Unreleased] — Linux web edition, phase 2
+
+### Added
+- **Packages page:** installed APT packages with size, pending upgrades with security updates marked, unused dependencies, "restart required" notice. Upgrade one or all packages, remove a package, `autoremove`, refresh the package lists. Every operation is simulated with `apt-get -s` and shown for review before it runs; the server simulates again on confirmation and refuses when the list of removals changed.
+- **Protected packages:** essential and required packages, `apt`, `dpkg`, `libc6`, `systemd`, `udev`, `dbus`, `sudo`, `openssh-server`, network setup, boot loader and the running kernel cannot be removed, also not as a side effect of another removal.
+- **Background jobs:** package operations run one at a time as jobs with streamed output. A job is not tied to the server process: if the server stops or crashes, dpkg still finishes its work.
+- **Disk usage analyzer (Storage page):** `du -x` style scan of one folder with progress and cancel, largest folders and the 50 largest files, drill-down, and a guarded delete for single files (refused for system and service locations, the server's own files, swap files, files that changed since the scan and files a running process has open).
+- **Cleaner (Storage page):** APT cache, journal entries older than 7 days, stale files in `/tmp` and `/var/tmp`, old rotated logs, crash dumps and package-manager caches. Sizes are shown first; only ticked categories are cleaned. Directory walks never follow symbolic links and stay on one file system.
+- **API:** `/api/packages/*`, `/api/jobs/*`, `/api/cleaner/*`, `/api/storage/*`, all behind the session and CSRF checks, with audit log lines for every change.
+- Command palette entries and a dashboard shortcut for the new pages; Help page describes them.
+
+### Changed
+- Sidebar has two more pages: **Storage** and **Packages**.
+- `AGENTS.md`: rule for operations that have no reversible form (file delete, package removal).
+
 ## [0.1.0] - 2026-12-18 — Linux web edition, phase 1
 
 ### Added

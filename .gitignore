@@ -15,6 +15,9 @@ legacy/src-tauri/gen/
 **/*.rs.bk
 *.pdb
 
+# Release archives made by deploy/package.sh
+release/
+
 # Bundled binaries & installers
 *.exe
 *.msi

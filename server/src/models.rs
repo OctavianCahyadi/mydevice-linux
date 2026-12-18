@@ -135,4 +135,8 @@ pub struct ListeningPort {
     pub is_exposed: bool,
     /// True when the server refuses to terminate the owning process.
     pub is_protected: bool,
+    /// What the firewall does with the port: `open`, `limited`, `restricted`, `blocked`,
+    /// `inactive` (firewall off) or `bypass` (published by Docker). `null` for local-only
+    /// ports and when the firewall state is not known.
+    pub firewall: Option<String>,
 }

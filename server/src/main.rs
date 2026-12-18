@@ -4,14 +4,18 @@ mod auth;
 mod cleaner;
 mod config;
 mod error;
+mod firewall;
 mod history;
 mod i18n;
 mod jobs;
+mod logs;
 mod models;
 mod monitor;
 mod packages;
 mod ports;
 mod routes;
+mod security;
+mod services;
 mod static_files;
 mod storage;
 
@@ -82,6 +86,10 @@ pub struct AppState {
     pub delete_guard: Arc<storage::DeleteGuard>,
     /// Held while the cleaner removes files, so two runs cannot overlap.
     pub cleaner_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Short-lived copy of the ufw state; also serializes firewall changes.
+    pub firewall: Arc<firewall::FirewallCache>,
+    /// The address the web UI listens on.
+    pub bind: SocketAddr,
     /// True when the server runs as root and may change packages and system files.
     pub is_root: bool,
 }
@@ -175,8 +183,10 @@ fn init_logging() {
         .ok()
         .and_then(|v| v.parse::<tracing::Level>().ok())
         .unwrap_or(tracing::Level::INFO);
+    // Colour codes only for a terminal: in the journal or a log file they are just noise.
     tracing_subscriber::fmt()
         .with_max_level(level)
+        .with_ansi(io::stderr().is_terminal())
         .with_writer(io::stderr)
         .init();
 }
@@ -213,6 +223,8 @@ fn serve(bind: SocketAddr, data_dir: &Path) -> Result<(), String> {
         scans: Arc::new(storage::ScanStore::default()),
         delete_guard: Arc::new(storage::DeleteGuard::new(data_dir)),
         cleaner_lock: Arc::new(tokio::sync::Mutex::new(())),
+        firewall: Arc::new(firewall::FirewallCache::default()),
+        bind,
         is_root: config::effective_uid() == Some(0),
     };
 

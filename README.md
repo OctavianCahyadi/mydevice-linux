@@ -25,7 +25,7 @@ Windows-only backend is being rewritten for Linux step by step.
 | :---: | :--- | :--- |
 | 1 | Web server, login, live dashboard, processes, listening ports, 24 h history | **Done** |
 | 2 | Disk usage analyzer, Linux cleaner, APT packages and updates | **Done** |
-| 3 | Security page: SSH, ufw, journal, systemd units, cron | Planned |
+| 3 | Services, logs and security: systemd units, journal, SSH, ufw firewall, cron | **Done** |
 | 4 | Deployment: systemd unit, reverse-proxy config, install script, release builds | Planned |
 
 ## Screenshots
@@ -40,7 +40,7 @@ Screenshots show demo data.
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/ports.png" alt="Listening ports" /><br />
-      <sub><strong>Listening ports</strong> — which process owns a port and whether it is public</sub>
+      <sub><strong>Listening ports</strong> — which process owns a port and whether the firewall lets it through</sub>
     </td>
   </tr>
   <tr>
@@ -51,6 +51,26 @@ Screenshots show demo data.
     <td align="center" width="50%">
       <img src="docs/screenshots/packages.png" alt="Packages and updates" /><br />
       <sub><strong>Packages</strong> — pending APT updates, security updates marked, live command output</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/services.png" alt="systemd services" /><br />
+      <sub><strong>Services</strong> — systemd units with start, stop, restart and boot settings</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/security.png" alt="Security checks" /><br />
+      <sub><strong>Security checks</strong> — fifteen checks, each with the reason and the fix</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/ssh.png" alt="SSH settings and sign-ins" /><br />
+      <sub><strong>SSH &amp; sign-ins</strong> — server settings, failed sign-ins by address, accounts and keys</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/firewall.png" alt="ufw firewall" /><br />
+      <sub><strong>Firewall</strong> — ufw rules and what they mean for every listening port</sub>
     </td>
   </tr>
   <tr>
@@ -75,8 +95,9 @@ Screenshots show demo data.
 - **Process manager** — every user-space process with owner, command line, CPU and memory.
   Multi-process services (nginx, php-fpm, postgres) are grouped. Stopping sends `SIGTERM`
   first and `SIGKILL` after 2 seconds.
-- **Listening ports** — TCP and UDP sockets read from `/proc`, the owning process, and a
-  Public / Local badge (wildcard or public bind address vs. loopback).
+- **Listening ports** — TCP and UDP sockets read from `/proc`, the owning process, and who
+  can reach each port: Local (loopback only), Blocked or Restricted by the firewall, or
+  Public.
 - **Disk usage analyzer** — scans a folder like `du -x`: size on disk, largest folders first,
   the 50 largest files below it, click to go deeper. A large file can be deleted from the
   list, unless it is system or service data or a running process still has it open.
@@ -87,10 +108,28 @@ Screenshots show demo data.
   marked, unused dependencies, and a "restart required" notice. Upgrade one package or all,
   remove a package, run `autoremove`. Every operation is simulated first and shown for
   review; the output of `apt-get` is streamed while it runs.
+- **Services** — systemd services with their state and whether they start at boot. Start,
+  stop, restart, enable and disable, with the last log lines of each unit. A second tab lists
+  systemd timers and cron jobs; cron lines that download and run code, run from `/tmp`, hide
+  their command or open a reverse shell are flagged.
+- **Logs** — the system journal with filters for time range, level, unit and text, and a live
+  mode.
+- **Security checks** — fifteen checks of common mistakes: firewall off, SSH root or password
+  sign-in, empty passwords, a second UID 0 account, databases open to the internet, waiting
+  security updates, missing automatic updates, failed services, suspicious cron jobs, the
+  web UI on plain HTTP. Each finding says why it matters and how to fix it. What cannot be
+  read is shown as "not checked", never as passed.
+- **SSH & sign-ins** — the SSH server settings in effect, open sessions, failed sign-ins of
+  the last 24 hours grouped by source address, successful sign-ins, fail2ban state, and the
+  accounts and `authorized_keys` entries that can sign in. One click prepares a firewall
+  rule that blocks an address.
+- **Firewall** — ufw status and rules, add and delete rules, switch the firewall on and off.
+  The server refuses a change that would cut off SSH, the web UI or your own address.
 - **Safety rails** — PID 1, kernel threads, the server itself, core systemd services, D-Bus
   and the main SSH daemon cannot be stopped from the UI. A PID-reuse check prevents killing
   the wrong process from a stale list. Packages the machine needs to boot or stay reachable
-  cannot be removed. See [System changes](#system-changes).
+  cannot be removed, and the services that keep it reachable cannot be stopped. See
+  [System changes](#system-changes).
 - **On-screen alerts** — sustained high CPU or RAM and almost-full partitions.
 - **English / Indonesian UI**, dark and light theme, command palette (`Ctrl+K`), responsive
   layout for phones.
@@ -106,7 +145,7 @@ Screenshots show demo data.
 | CSRF | Every non-GET API request must carry a custom header that other sites cannot send. |
 | Headers | Strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`; API responses are never cached. |
 | Network | Listens on `127.0.0.1:8787` by default. Nothing is reachable from outside until you add a reverse proxy or change the bind address. |
-| Audit | Logins, failed logins, every stop request, package operation, cleaner run and file delete are logged with the signed-in user. |
+| Audit | Logins, failed logins, every stop request, package operation, cleaner run, file delete, service action and firewall change are logged with the signed-in user. |
 
 > [!WARNING]
 > Do not expose the server over plain HTTP. The login password and the session cookie would
@@ -118,7 +157,7 @@ Everything that changes the machine is built to be hard to get wrong:
 
 | Area | Rule |
 | :--- | :--- |
-| Commands | `apt-get` and `journalctl` are started with an argument list and a fixed, minimal environment. No shell is involved, so input can never become a command. |
+| Commands | `apt-get`, `journalctl`, `systemctl` and `ufw` are started with an argument list and a fixed, minimal environment. No shell is involved, so input can never become a command. |
 | Package names | Must match the name of an installed package exactly. Patterns, options and version or release suffixes are refused. |
 | Review first | An upgrade or removal is simulated with `apt-get -s` and shown before it starts. The server simulates again when you confirm and refuses if more packages would be removed than you saw. |
 | Protected packages | Essential and required packages, `apt`, `dpkg`, `libc6`, `systemd`, `udev`, `dbus`, `sudo`, `openssh-server`, the network setup, the boot loader and the running kernel cannot be removed — not directly and not as a side effect of another removal. |
@@ -126,6 +165,11 @@ Everything that changes the machine is built to be hard to get wrong:
 | One job at a time | Package operations run one after another. A running job is not tied to the server process: if the server stops or crashes, dpkg still finishes its work. |
 | Cleaner | Works only inside a fixed list of folders, never follows symbolic links, never crosses into another file system, skips sockets and devices, and only takes files older than 7 days from `/tmp` and `/var/log`. |
 | File delete | Regular files only. Refused in system and service locations (`/etc`, `/usr`, `/boot`, `/var/lib`, …), for the server's own files, for swap files, when the file changed since the scan, and when a running process has it open. |
+| Services | Only `.service` and `.timer` units that systemd knows, by exact name. Five actions: start, stop, restart, enable, disable. Stop, restart and disable ask for confirmation. Nothing is masked, edited or deleted. |
+| Protected services | SSH, D-Bus, networking, ufw, the `systemd-*` core services, login consoles, user sessions and MyDevice's own unit cannot be stopped, restarted or disabled. Starting and enabling them is allowed. |
+| Firewall rules | A rule is built from checked parts: an action (`allow`, `limit`, `deny`, `reject`), a port or port range, a protocol, a source address or network, and a short note. A delete names the rule number and its text; if the rule list changed in the meantime, nothing is deleted. |
+| Firewall lockout guard | A deny or reject rule for an SSH port, for the web UI port, or for a network that contains your own address is refused. So is deleting the rule that keeps SSH or the web UI reachable. When the firewall is switched on, the server checks the result and switches it off again at once if SSH or the web UI would be blocked. |
+| View only | SSH server settings, accounts, `authorized_keys`, cron jobs and timers are shown, never changed. A finding comes with the command to run yourself. |
 
 Deleting is permanent: a server has no recycle bin. That is why every delete asks for
 confirmation and shows the size first.
@@ -133,6 +177,10 @@ confirmation and shows the size first.
 > [!NOTE]
 > The disk usage analyzer shows file and folder names from the whole machine to whoever is
 > signed in. When the server runs as root, that includes the home directories of all users.
+> The Logs and Security pages show journal messages, account names and the addresses of
+> sign-in attempts. Of an authorized key only the type, the comment and the last ten
+> characters are sent. Password hashes are read only to tell "set", "locked" and "empty"
+> apart and never leave the server.
 
 ## Getting started
 
@@ -171,10 +219,14 @@ sudo ./target/release/mydevice-server
 ```
 
 Running as root lets the server stop any process, see the owner of every port, read every
-folder, clean system caches and change packages. It also works as a normal user, with these
-limits: it can only stop that user's own processes, the owner of some ports is hidden,
-folders of other accounts cannot be scanned, packages are listed but cannot be changed, and
-the cleaner only reaches that user's own package-manager caches.
+folder, clean system caches, change packages, manage services and the firewall, and read the
+sign-in log. It also works as a normal user, with these limits: it can only stop that user's
+own processes, the owner of some ports is hidden, folders of other accounts cannot be
+scanned, and the cleaner only reaches that user's own package-manager caches. Packages,
+services and firewall state are listed but cannot be changed, firewall rules and the
+sign-in log cannot be read, the journal shows only that user's own messages (unless the user
+is in the `adm` or `systemd-journal` group), and the security checks that depend on them are
+reported as "not checked".
 
 ### Open the UI
 
@@ -262,6 +314,8 @@ flowchart LR
     Server --> Hist["history.rs<br/>24 h ring buffer on disk"]
     Server --> Pkg["packages.rs · jobs.rs<br/>dpkg database · apt-get jobs"]
     Server --> Store["storage.rs · cleaner.rs<br/>disk usage scan · guarded delete"]
+    Server --> Svc["services.rs · logs.rs<br/>systemctl · timers · cron · journalctl"]
+    Server --> Sec["security.rs · firewall.rs<br/>sshd settings · sign-ins · checks · ufw"]
     Server --> Static["static_files.rs<br/>embedded web UI"]
 ```
 
@@ -297,6 +351,17 @@ All routes are under `/api` and return JSON. Errors look like `{ "error": "messa
 | `GET` | `/storage/scan/{id}` | Progress and result of a scan |
 | `POST` | `/storage/scan/{id}/cancel` | Stop a running scan |
 | `POST` | `/storage/delete-file` | Delete one file from the scan result |
+| `GET` | `/services` | systemd services and timers with state and protection flag |
+| `GET` | `/services/detail?unit=NAME` | Main PID, memory, restarts and the last log lines of one unit |
+| `POST` | `/services/action` | `start`, `stop`, `restart`, `enable` or `disable` one unit |
+| `GET` | `/scheduled` | systemd timers and cron jobs (view only) |
+| `GET` | `/logs?since=1h&priority=4&unit=NAME&search=TEXT&limit=200` | Journal entries, newest first |
+| `GET` | `/firewall` | ufw state, rules, and the firewall's verdict for every public listener |
+| `POST` | `/firewall/enable`, `/firewall/disable` | Switch ufw on (with ports to allow first) or off |
+| `POST` | `/firewall/rules` | Add a rule |
+| `POST` | `/firewall/rules/delete` | Delete a rule by number and text |
+| `GET` | `/security/overview` | The security checks |
+| `GET` | `/security/ssh` | SSH settings, sessions, sign-in statistics, fail2ban, accounts and keys |
 
 ## Known limits
 
@@ -312,7 +377,20 @@ All routes are under `/api` and return JSON. Errors look like `{ "error": "messa
   so and you run `sudo reboot` yourself.
 - A disk usage scan reads every file name below the folder once. On a large disk this takes
   a while and causes disk activity.
-- The Public / Local port badge looks at the bind address only. Firewall rules are checked in phase 3.
+- The firewall pages work with ufw only. Rules added with plain `iptables` or `nftables` are
+  not seen. Ports published by Docker (`-p`) go past ufw; they are marked "Public · Docker".
+- A firewall at the hosting provider (security group, cloud firewall) cannot be seen from
+  inside the server, so a port shown as Public may still be closed from the internet.
+- The firewall verdict for a port follows the incoming ufw rules in order and the default
+  policy. An allow rule for one source network or one network interface counts as
+  Restricted. Outgoing and routed rules do not change the verdict.
+- Sign-in statistics cover SSH in the last 24 hours, read from the journal or
+  `/var/log/auth.log`. Other sign-ins (console, web applications) are not counted.
+- The security checks look for common mistakes. Passing all of them does not prove that a
+  server is safe.
+- SSH settings, accounts, keys and cron jobs are view only. Services cannot be created,
+  edited or masked.
+- systemd is required for the Services and Logs pages.
 - Alerts appear only while the page is open; there are no e-mail or chat notifications yet.
 
 ## Credits & license

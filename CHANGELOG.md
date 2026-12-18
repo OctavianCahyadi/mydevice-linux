@@ -3,6 +3,28 @@
 All notable changes to **MyDevice for Linux** are documented here. Entries from 3.0.1 down
 belong to the original Windows desktop app this project is based on.
 
+## [Unreleased] — Linux web edition, phase 3
+
+### Added
+- **Services page:** systemd services with state and boot setting; start, stop, restart, enable and disable; details with main PID, memory, restarts and the last log lines. Stop, restart and disable ask for confirmation. A second tab lists systemd timers and cron jobs (view only) and flags cron lines that download and run code, run from a temporary folder, hide their command or open a reverse shell.
+- **Protected services:** SSH, D-Bus, networking, ufw, the `systemd-*` core services, login consoles, user sessions and MyDevice's own unit cannot be stopped, restarted or disabled.
+- **Logs page:** the system journal with filters for time range, level, unit and text, 200 to 1000 lines, and a live mode.
+- **Security page, checks:** fifteen checks (firewall, SSH root and password sign-in, empty passwords, failed sign-ins, fail2ban, ports open to the internet, security updates, restart required, automatic updates, UID 0 accounts, suspicious cron jobs, failed services, web UI on plain HTTP), each with the reason and the fix. A check that cannot read its source reports "not checked".
+- **Security page, SSH & sign-ins:** SSH server settings in effect (`sshd -T`, or the config files when not root), open sessions, failed sign-ins of the last 24 hours by source address and by name, successful sign-ins, fail2ban state, accounts that can sign in with their password state, sudo rights and authorized keys.
+- **Security page, firewall:** ufw status and rules, add a rule (allow, limit, deny, reject; port or range; protocol; source address or network; note), delete a rule, switch the firewall on and off. Switching on offers the ports that listen publicly and always keeps SSH and the web UI open.
+- **Firewall lockout guard:** a rule or a delete that would block SSH, the web UI or the administrator's own address is refused; an enable that would block SSH or the web UI is rolled back at once.
+- **Listening ports:** the Reach column now includes the firewall's verdict: Local, Blocked, Restricted, Public, with notes for rate limit, Docker-published ports and a switched-off firewall.
+- **API:** `/api/services*`, `/api/scheduled`, `/api/logs`, `/api/firewall*`, `/api/security/*`, all behind the session and CSRF checks, with audit log lines for every service action and firewall change.
+- Command palette entries for the new pages; Help page describes them.
+
+### Changed
+- Sidebar has three more pages: **Services**, **Security** and **Logs**.
+- Log lines have no colour codes when the output is not a terminal, so the journal stays readable.
+- `AGENTS.md`: rules for protected units, firewall lockout guards, view-only data and "unknown" check results.
+
+### Fixed
+- Upgrading or removing a single multi-arch library (listed by dpkg as `name:amd64`) from the Packages page was refused as "not installed".
+
 ## [Unreleased] — Linux web edition, phase 2
 
 ### Added

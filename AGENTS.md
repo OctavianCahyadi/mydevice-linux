@@ -34,9 +34,14 @@ Use clear, atomic Conventional Commits:
   - Keep the protected-process rules (PID 1, kernel threads, the server itself, core systemd services, the main SSH daemon) intact.
   - Keep the protected-package rules (essential and required packages, package manager, init, SSH server, boot loader, running kernel) and the delete-protected locations (system and service directories, the server's own files) intact.
   - Never follow symbolic links when deleting, and never leave the file system or the fixed directory list a cleaner category starts from.
+  - Keep the protected-unit rules intact: SSH, D-Bus, networking, ufw, the `systemd-*` core services, login consoles, user sessions and the server's own unit may be started or enabled, never stopped, restarted or disabled. Unit names are checked against a strict pattern and against what systemd knows before `systemctl` runs.
+  - Keep the firewall lockout guards intact: refuse a rule or a delete that would block an SSH port, the web UI port or the administrator's own address, verify the result after `ufw enable`, and switch the firewall off again when SSH or the web UI would be blocked.
   - Handle non-root permissions gracefully without crashing.
   - Write an audit line with `tracing` that names the signed-in user and the target.
 - Never log passwords, session tokens, or cookie values.
+- Never send password hashes, private keys or whole public keys to the browser. `/etc/shadow` is read only to tell "set", "locked" and "empty" apart.
+- SSH settings, accounts, `authorized_keys`, cron jobs and timers are view only. Show the fix as text; do not add write access to them without a security review in the Pull Request.
+- A security check that cannot read its source reports "unknown". It must never report a pass for something it did not see.
 
 ## 4. Mandatory Self-Review & Verification Before Commit
 Before staging and committing any change:

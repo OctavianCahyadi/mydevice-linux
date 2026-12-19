@@ -4,18 +4,17 @@ import {
   Activity,
   Cpu,
   HardDrive,
-  ShieldCheck,
-  Wrench,
+  Package,
   HelpCircle,
   Globe,
-  FileDown,
-  Flame,
-  PictureInPicture2,
   Sun,
-  Shield,
+  Settings,
+  LogOut,
+  Minimize2,
   CornerDownLeft,
-  MemoryStick,
-  Stethoscope,
+  ScrollText,
+  ServerCog,
+  ShieldCheck,
 } from "lucide-react";
 import type { AppLanguage, NavTab } from "../types";
 
@@ -32,51 +31,48 @@ interface CommandPaletteProps {
   language: AppLanguage;
   onClose: () => void;
   onNavigate: (tab: NavTab) => void;
-  onQuickAction: (action: string) => void;
-  onTrimRam: () => void;
-  onOpenDiagnose: () => void;
-  onExportReport: () => void;
-  onToggleFocus: () => void;
-  onToggleWidget: () => void;
+  onOpenSettings: () => void;
   onToggleLightMode: () => void;
+  onToggleLanguage: () => void;
+  onToggleCompactMode: () => void;
+  onLogout: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   language,
   onClose,
   onNavigate,
-  onQuickAction,
-  onTrimRam,
-  onOpenDiagnose,
-  onExportReport,
-  onToggleFocus,
-  onToggleWidget,
+  onOpenSettings,
   onToggleLightMode,
+  onToggleLanguage,
+  onToggleCompactMode,
+  onLogout,
 }) => {
   const en = language === "en";
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const commands = useMemo<PaletteCommand[]>(
-    () => [
-      { id: "nav_dash", label: en ? "Open System Overview (Dashboard)" : "Buka System Overview (Dashboard)", category: en ? "Navigation" : "Navigasi", keywords: "home dashboard overview cpu ram", icon: Activity, run: () => onNavigate("dashboard") },
-      { id: "nav_proc", label: en ? "Open Process Manager & Dev Port Killer" : "Buka Process Manager & Dev Port Killer", category: en ? "Navigation" : "Navigasi", keywords: "task manager kill port 3000 5173 brave chrome ram", icon: Cpu, run: () => onNavigate("processes") },
-      { id: "nav_stor", label: en ? "Open Storage, Cleaner, File Lock & Winget Updater" : "Buka Storage, Cleaner, Pengunci File & Winget Updater", category: en ? "Navigation" : "Navigasi", keywords: "disk cleaner treemap duplicate node_modules apps file lock unlock winget update", icon: HardDrive, run: () => onNavigate("storage") },
-      { id: "nav_sec", label: en ? "Open Security Center, DNS Switcher & Hosts Shield" : "Buka Security Center, DNS Switcher & Hosts Shield", category: en ? "Navigation" : "Navigasi", keywords: "security defender firewall port wifi lan privacy dns cloudflare adguard hosts hijack", icon: ShieldCheck, run: () => onNavigate("security") },
-      { id: "nav_tools", label: en ? "Open System Tools, Auto-Booster, Wattage & Wake-Lock" : "Buka System Tools, Auto-Booster, Daya Watt & Wake-Lock", category: en ? "Navigation" : "Navigasi", keywords: "ssd smart battery watt power plan privacy telemetry auto booster game rules insomnia sleep wake lock", icon: Wrench, run: () => onNavigate("tools") },
-      { id: "nav_help", label: en ? "Open Help, Guide & Tutorial" : "Buka Bantuan, Panduan & Tutorial", category: en ? "Navigation" : "Navigasi", keywords: "help tutorial faq guide shortcut github", icon: HelpCircle, run: () => onNavigate("help") },
-      { id: "act_diag", label: en ? 'Quick Diagnose: "Why Is My Laptop Slow / Hot?"' : 'Diagnosa Cepat: "Kenapa Laptop Lemot / Panas?"', category: en ? "Quick Action" : "Aksi Cepat", keywords: "diagnose diagnosa lemot panas slow hot lag bottleneck", icon: Stethoscope, run: onOpenDiagnose },
-      { id: "act_ram", label: en ? "Safe RAM Trim (Free Idle Working Sets)" : "Trim RAM Aman (Bebaskan Memori Mengendap)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "ram trim memory free clean boost working set", icon: MemoryStick, run: onTrimRam },
-      { id: "act_focus", label: en ? "Toggle Focus / Gaming Mode" : "Toggle Focus / Gaming Mode", category: en ? "Quick Action" : "Aksi Cepat", keywords: "focus gaming high performance hud", icon: Flame, run: onToggleFocus },
-      { id: "act_widget", label: en ? "Toggle Mini Floating HUD Widget" : "Toggle Mini Floating HUD Widget", category: en ? "Quick Action" : "Aksi Cepat", keywords: "widget hud overlay floating", icon: PictureInPicture2, run: onToggleWidget },
-      { id: "act_dns", label: en ? "Flush Windows DNS Cache" : "Flush DNS Cache Windows", category: en ? "Quick Action" : "Aksi Cepat", keywords: "dns flush internet jaringan network", icon: Globe, run: () => onQuickAction("flush_dns") },
-      { id: "act_def", label: en ? "Run Windows Defender Quick Scan" : "Jalankan Windows Defender Quick Scan", category: en ? "Quick Action" : "Aksi Cepat", keywords: "defender antivirus scan virus", icon: Shield, run: () => onQuickAction("defender_quick_scan") },
-      { id: "act_rep", label: en ? "Export Device Health Report (HTML)" : "Export Device Health Report (HTML)", category: en ? "Quick Action" : "Aksi Cepat", keywords: "export report html laporan kesehatan", icon: FileDown, run: onExportReport },
-      { id: "act_theme", label: en ? "Switch Dark Mode / Light Mode" : "Ganti Dark Mode / Light Mode", category: en ? "Appearance" : "Tampilan", keywords: "theme dark light mode warna", icon: Sun, run: onToggleLightMode },
-    ],
-    [en, onNavigate, onQuickAction, onTrimRam, onOpenDiagnose, onExportReport, onToggleFocus, onToggleWidget, onToggleLightMode]
-  );
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const nav = en ? "Navigation" : "Navigasi";
+    const look = en ? "Appearance" : "Tampilan";
+    const account = en ? "Account" : "Akun";
+    return [
+      { id: "nav_dash", label: en ? "Open System Overview" : "Buka Ringkasan Sistem", category: nav, keywords: "home dashboard overview cpu ram memory load disk network ringkasan", icon: Activity, run: () => onNavigate("dashboard") },
+      { id: "nav_proc", label: en ? "Open Processes & Listening Ports" : "Buka Proses & Port Aktif", category: nav, keywords: "process proses kill stop port listening pid nginx", icon: Cpu, run: () => onNavigate("processes") },
+      { id: "nav_services", label: en ? "Open Services & Scheduled Tasks" : "Buka Layanan & Tugas Terjadwal", category: nav, keywords: "services layanan systemd systemctl unit restart start stop enable disable timer cron crontab jadwal scheduled", icon: ServerCog, run: () => onNavigate("services") },
+      { id: "nav_storage", label: en ? "Open Storage: Disk Usage & Cleaner" : "Buka Penyimpanan: Penggunaan Disk & Pembersih", category: nav, keywords: "storage penyimpanan disk usage du folder largest files clean cleaner pembersih cache tmp log journal", icon: HardDrive, run: () => onNavigate("storage") },
+      { id: "nav_packages", label: en ? "Open Packages & Updates" : "Buka Paket & Pembaruan", category: nav, keywords: "packages paket apt update upgrade pembaruan security remove hapus autoremove", icon: Package, run: () => onNavigate("packages") },
+      { id: "nav_security", label: en ? "Open Security: Checks, SSH & Firewall" : "Buka Keamanan: Pemeriksaan, SSH & Firewall", category: nav, keywords: "security keamanan ssh login sign-in failed gagal brute force fail2ban firewall ufw rule aturan port block blokir account akun key kunci audit", icon: ShieldCheck, run: () => onNavigate("security") },
+      { id: "nav_logs", label: en ? "Open System Logs" : "Buka Log Sistem", category: nav, keywords: "logs log journal journalctl error warning pesan syslog", icon: ScrollText, run: () => onNavigate("logs") },
+      { id: "nav_help", label: en ? "Open Help & Guide" : "Buka Bantuan & Panduan", category: nav, keywords: "help bantuan guide panduan about tentang shortcut", icon: HelpCircle, run: () => onNavigate("help") },
+      { id: "act_settings", label: en ? "Open Settings" : "Buka Pengaturan", category: look, keywords: "settings pengaturan alert threshold interval accent", icon: Settings, run: onOpenSettings },
+      { id: "act_theme", label: en ? "Switch Dark / Light Mode" : "Ganti Mode Gelap / Terang", category: look, keywords: "theme tema dark light gelap terang", icon: Sun, run: onToggleLightMode },
+      { id: "act_lang", label: en ? "Switch Language (ID / EN)" : "Ganti Bahasa (ID / EN)", category: look, keywords: "language bahasa indonesia english", icon: Globe, run: onToggleLanguage },
+      { id: "act_compact", label: en ? "Toggle Compact Dashboard" : "Ganti Dashboard Ringkas / Lengkap", category: look, keywords: "compact ringkas full lengkap layout", icon: Minimize2, run: onToggleCompactMode },
+      { id: "act_logout", label: en ? "Sign Out" : "Keluar", category: account, keywords: "logout sign out keluar session sesi", icon: LogOut, run: onLogout },
+    ];
+  }, [en, onNavigate, onOpenSettings, onToggleLightMode, onToggleLanguage, onToggleCompactMode, onLogout]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -129,6 +125,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start justify-center pt-20 p-4"
     >
       <div
+        role="dialog"
+        aria-modal="true"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl rounded-xl bg-slate-900 border border-slate-700 shadow-2xl overflow-hidden"
       >
@@ -141,8 +139,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               en
-                ? "Type a command, feature, or page (e.g. diagnose, lock, winget, dns, hosts, booster, sleep)..."
-                : "Ketik perintah, fitur, atau halaman (misal: diagnosa, lock, winget, dns, hosts, booster, tidur)..."
+                ? "Type a page or action (e.g. processes, ports, theme, sign out)..."
+                : "Ketik halaman atau aksi (misal: proses, port, tema, keluar)..."
             }
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
           />

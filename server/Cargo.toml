@@ -1,0 +1,40 @@
+[package]
+name = "mydevice-server"
+version = "0.1.0"
+description = "MyDevice for Linux — web-based server monitor with login (Ubuntu VPS)"
+authors = ["Mosyahi (original MyDevice)", "MyDevice Linux contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.95"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "process", "io-util"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "set-header", "trace"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+sysinfo = "0.40"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+argon2 = "0.6"
+getrandom = "0.4"
+subtle = "2"
+rust-embed = "8"
+mime_guess = "2"
+clap = { version = "4", features = ["derive", "env"] }
+rpassword = "7"
+# Directory walks that never follow symbolic links (cleaner and file removal run as root).
+rustix = { version = "1", features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# Argon2 is deliberately slow; without optimizations every debug-build login takes seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

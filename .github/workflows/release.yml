@@ -1,22 +1,38 @@
-name: Release Windows Installers
+name: Release
+
+# A version tag (v0.1.0) builds the release archives and attaches them to a draft release.
+# Publishing the draft is left to a person.
 
 on:
   push:
-    tags:
-      - "v*.*.*"
-  workflow_dispatch:
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-release:
-    name: Build & Publish Windows Release
-    runs-on: windows-latest
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check that the tag matches the server version
+        run: |
+          version="$(sed -n -E 's/^version = "([^"]+)"$/\1/p' server/Cargo.toml | head -n 1)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in server/Cargo.toml"
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -24,38 +40,47 @@ jobs:
           node-version: 20
           cache: npm
 
-      - name: Install frontend dependencies
-        run: npm ci
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          targets: ${{ matrix.target }}
 
-      - name: Build Tauri Windows installers (NSIS + MSI)
-        run: npm run tauri build
+      - name: Build the archive
+        run: deploy/package.sh --target "${{ matrix.target }}"
 
-      - name: Generate SHA-256 checksums
-        shell: pwsh
+      - name: Check that the packed binary starts
         run: |
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" release-assets/
-          Copy-Item "src-tauri/target/release/bundle/msi/*.msi" release-assets/
-          Get-ChildItem release-assets -File | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($_.Name)"
-          } | Set-Content -Encoding utf8 release-assets/SHA256SUMS.txt
-          Get-Content release-assets/SHA256SUMS.txt
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf release/*.tar.gz -C "$RUNNER_TEMP/unpacked" --strip-components=1
+          "$RUNNER_TEMP/unpacked/mydevice-server" --version
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
         with:
-          generate_release_notes: true
-          files: |
-            release-assets/*-setup.exe
-            release-assets/*.msi
-            release-assets/SHA256SUMS.txt
+          name: ${{ matrix.target }}
+          path: release/*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --generate-notes \
+            --title "MyDevice for Linux $GITHUB_REF_NAME"

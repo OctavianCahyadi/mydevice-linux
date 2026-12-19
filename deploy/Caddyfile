@@ -1,0 +1,17 @@
+# MyDevice behind Caddy: HTTPS with a certificate that Caddy gets and renews by itself.
+#
+# 1. Point a DNS name at this server and put it in place of monitor.example.com below.
+# 2. Add this block to /etc/caddy/Caddyfile, then run:  sudo systemctl reload caddy
+# 3. Let ports 80 and 443 through the firewall (80 is needed for the certificate).
+#    Port 8787 stays closed: only Caddy talks to it, on this machine.
+
+monitor.example.com {
+	reverse_proxy 127.0.0.1:8787
+
+	# Browsers that were here once never try plain HTTP for this name again.
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Optional: let only your own addresses in. Everybody else gets no answer at all.
+	# @strangers not remote_ip 203.0.113.10 198.51.100.0/24
+	# abort @strangers
+}

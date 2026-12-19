@@ -18,10 +18,11 @@ assignees: ""
 <!-- What you expected to happen instead. -->
 
 ## Environment
-- **OS:** Windows 10 / Windows 11 (Build number if known)
-- **MyDevice Version:** e.g. v2.0.0
-- **Run Mode:** Standard User / Administrator
-- **Install Type:** Portable `.exe` / NSIS Installer / MSI / Dev (`npm run tauri dev`)
+- **Server OS:** e.g. Ubuntu 24.04 (output of `lsb_release -ds` and `uname -r`)
+- **MyDevice Version:** output of `mydevice-server --version`
+- **Runs As:** root / normal user
+- **Access:** direct on localhost / SSH tunnel / reverse proxy (Caddy, Nginx)
+- **Browser:** e.g. Chrome 131, Firefox 133
 
 ## Screenshots or Logs
 <!-- Add screenshots or error messages if applicable. -->

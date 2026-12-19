@@ -1,18 +1,96 @@
 name: Release
 
-# A version tag (v0.1.0) builds the release archives and attaches them to a draft release.
-# Publishing the draft is left to a person.
+# Builds the release archives and attaches them to a draft release. Publishing the draft is
+# left to a person. There are two ways to start it:
+#   - push a version tag (v0.1.0), or
+#   - "Run workflow" on the Actions page, on the default branch. The tag name is "v" plus the
+#     version in server/Cargo.toml, and GitHub creates that tag when the draft is published.
+#     The new tag starts this workflow once more; that run sees the published release and
+#     builds nothing.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Work out the release tag
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          version="$(sed -n -E 's/^version = "([^"]+)"$/\1/p' server/Cargo.toml | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "::error::Cannot read the version from server/Cargo.toml"
+            exit 1
+          fi
+          tag="v$version"
+
+          # Published releases only: this job's token cannot see a draft.
+          published="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          released=no
+          if grep -Fxq -- "$tag" <<< "$published"; then
+            released=yes
+          fi
+
+          build=true
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$tag" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match version $version in server/Cargo.toml"
+              exit 1
+            fi
+            if [ "$released" = yes ]; then
+              echo "::notice::Release $tag is published already, so there is nothing to build."
+              build=false
+            fi
+          else
+            if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+              echo "::error::Start a release by hand on $DEFAULT_BRANCH only, not on $GITHUB_REF_NAME."
+              exit 1
+            fi
+            if [ "$released" = yes ]; then
+              echo "::error::Release $tag is published already. Raise the version in server/Cargo.toml first."
+              exit 1
+            fi
+            # The archives are built from this commit, so a tag that exists already and may
+            # point somewhere else is refused. Exit code 2 means "no such tag".
+            found=0
+            git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || found=$?
+            case "$found" in
+              2) ;;
+              0)
+                echo "::error::Tag $tag exists already. Delete the tag or raise the version in server/Cargo.toml."
+                exit 1
+                ;;
+              *)
+                echo "::error::Cannot read the tags of the repository."
+                exit 1
+                ;;
+            esac
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -25,14 +103,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Check that the tag matches the server version
-        run: |
-          version="$(sed -n -E 's/^version = "([^"]+)"$/\1/p' server/Cargo.toml | head -n 1)"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in server/Cargo.toml"
-            exit 1
-          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -63,7 +133,7 @@ jobs:
 
   publish:
     name: Draft release
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -78,9 +148,28 @@ jobs:
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" release/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --draft \
-            --generate-notes \
-            --title "MyDevice for Linux $GITHUB_REF_NAME"
+          # This job's token sees drafts too. A second draft for the same tag is refused.
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq -- "$TAG" <<< "$existing"; then
+            echo "::error::A release for $TAG exists already (it may be a draft). Delete it first."
+            exit 1
+          fi
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            gh release create "$TAG" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --draft \
+              --generate-notes \
+              --title "MyDevice for Linux $TAG"
+          else
+            # No tag yet: the draft remembers this commit, and GitHub creates the tag from
+            # it when the draft is published.
+            gh release create "$TAG" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --draft \
+              --generate-notes \
+              --title "MyDevice for Linux $TAG"
+          fi

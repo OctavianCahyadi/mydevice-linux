@@ -323,6 +323,25 @@ shellcheck deploy/*.sh   # when a deploy script changed
 cd server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
+### Making a release
+
+The `Release` workflow builds the archives for `x86_64` and `aarch64` and attaches them to a
+**draft** release. Nothing is public until a person publishes the draft.
+
+1. Set the new version in `server/Cargo.toml` and `package.json`, update the lock files
+   (`cargo check` in `server/`, `npm install --package-lock-only`) and merge that into `main`.
+2. Start the workflow in one of two ways:
+   - **By hand:** on GitHub open *Actions → Release → Run workflow* and keep the branch `main`.
+     The tag name is `v` plus the version in `server/Cargo.toml`.
+   - **With a tag:** push a tag that matches the version, for example `v0.1.0`.
+3. Check the draft on the Releases page, then publish it.
+
+After a start by hand, GitHub creates the tag when the draft is published. The new tag starts
+the workflow once more; that run sees the published release and builds nothing.
+
+The workflow refuses a start by hand from another branch, a version that is released already
+and a tag that exists already. It also refuses to add a second draft for the same version.
+
 ## Architecture
 
 ```mermaid

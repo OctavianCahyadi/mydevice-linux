@@ -435,7 +435,8 @@ All routes are under `/api` and return JSON. Errors look like `{ "error": "messa
 - The web UI needs a host name of its own behind a reverse proxy. It cannot be served under
   a path of another site.
 - The install script and the proxy configurations were tested on Ubuntu 24.04 (x86_64). The
-  `aarch64` release build uses the same steps but has not been run yet.
+  `aarch64` archive is built by the release workflow, which also starts its binary on an ARM
+  runner (`--version` only). An install on an ARM server has not been tested.
 - Alerts appear only while the page is open; there are no e-mail or chat notifications yet.
 
 ## Credits & license
